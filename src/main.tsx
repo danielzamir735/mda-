@@ -29,7 +29,12 @@ if ('serviceWorker' in navigator) {
   // logged and dropped here instead of reaching Sentry as an unhandled
   // promise rejection. It's a soft degrade (no offline support), not a crash.
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/', type: 'module' }).catch((err) => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/', type: 'module' }).then((reg) => {
+      // a phone keeps the app open for days: ask for a newer version whenever it returns to the front
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {})
+      })
+    }).catch((err) => {
       console.warn('Service worker registration failed (app still works without it):', err)
     })
   })
