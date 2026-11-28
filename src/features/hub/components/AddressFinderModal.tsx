@@ -370,10 +370,6 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
                 <span className="min-w-0">
                   <span className="block font-bold text-gray-900 dark:text-emt-light truncate">{r.line1}</span>
                   {r.line2 && <span className="block text-xs text-gray-600 dark:text-emt-muted">{r.line2}</span>}
-                  {/* the map knows the street but not the number typed: say so before the tap */}
-                  {!r.exact && r.qNum && !r.housenumber && (
-                    <span className="block text-xs font-semibold text-amber-800 dark:text-amber-300">מספר {r.qNum} לא אומת בחיפוש, המפה תנסה לאתר אותו</span>
-                  )}
                 </span>
               </button>
             ))}
