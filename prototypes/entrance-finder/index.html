@@ -876,6 +876,19 @@ const REGIONAL = [
     numWhere: n => `HOUSE_NUM=${n} AND STR_NAME IS NOT NULL`, numFields:'OBJECTID,SETL_NAME,STR_NAME,HOUSE_NUM',
     num: a => ({num: a.HOUSE_NUM == null ? '' : String(a.HOUSE_NUM), letter: '', street: a.STR_NAME}) },
 ];
+REGIONAL.push(
+  // the national address layer kept by Gezer Regional Council: Gezer's villages, Mazkeret Batya, Kiryat Ekron, Be'er Ya'akov
+  // and parts of Rehovot and Ramla; each address is a short stroke, and the source covers only some of those cities
+  { id:'gz', name:'מועצה אזורית גזר', box:[31.836, 34.800, 31.940, 34.996], sparse: true, noBlds: true, url:'https://ags20.intertown.co.il',
+    numUrl:'https://ags20.intertown.co.il/arcgis/rest/services/gzr_layers/gzr_general/MapServer', numLayer:5,
+    numWhere: n => `house_num=${n} AND str_fulnam IS NOT NULL`, numFields:'objectid,setl_name,str_fulnam,house_num,entry_letr',
+    num: a => ({num: a.house_num == null ? '' : String(a.house_num), letter: String(a.entry_letr || '').replace(/[^א-ת]/g, '').slice(0, 1), street: a.str_fulnam}) },
+  // Misgav Regional Council's addresses (its villages), the same kind of layer
+  { id:'mg', name:'מועצה אזורית משגב', box:[32.820, 35.225, 32.910, 35.340], sparse: true, noBlds: true, url:'https://ags20.intertown.co.il',
+    numUrl:'https://ags20.intertown.co.il/arcgis/rest/services/msg_layers/msg_public_site/MapServer', numLayer:125,
+    numWhere: n => `HOUSE_NUM=${n} AND STR_FULNAM IS NOT NULL`, numFields:'OBJECTID,SETL_NAME,STR_FULNAM,HOUSE_NUM',
+    num: a => ({num: a.HOUSE_NUM == null ? '' : String(a.HOUSE_NUM), letter: '', street: a.STR_FULNAM}) },
+);
 CITIES.push(...REGIONAL);
 const cityOf = p => CITIES.find(c => p.lat > c.box[0] && p.lat < c.box[2] && p.lng > c.box[1] && p.lng < c.box[3] && (!c.poly || inPoly(p, c.poly)) && (!c.polys || c.polys.some(r => inPoly(p, r) || wallDist(p, r) < 40)) && (!c.holes || !c.holes.some(r => inPoly(p, r)))) || null;
 const credited = new Set();
@@ -908,7 +921,8 @@ async function cityQuery1(city, kind, c, d, where){
   } catch(e){ return null; } finally { clearTimeout(tm); }
 }
 const ring = f => f.geometry && f.geometry.rings ? f.geometry.rings[0].map(([x, y]) => ({lat:y, lng:x})) : [];
-const fpt = f => !f.geometry ? null : f.geometry.x != null ? {lat: f.geometry.y, lng: f.geometry.x} : f.geometry.rings ? centroid(ring(f)) : null;
+const fpt = f => !f.geometry ? null : f.geometry.x != null ? {lat: f.geometry.y, lng: f.geometry.x} : f.geometry.rings ? centroid(ring(f))
+  : f.geometry.paths && f.geometry.paths[0] && f.geometry.paths[0].length ? (q => ({lat: (q[0][1] + q[q.length - 1][1]) / 2, lng: (q[0][0] + q[q.length - 1][0]) / 2}))(f.geometry.paths[0]) : null;
 // the city's numbers and buildings for the loaded area (numbers replace OpenStreetMap's near them)
 async function cityArea(city, c){
   const d = 0.0022; // a little wider than OpenStreetMap's area, whose buildings and streets run past its edge
@@ -925,6 +939,8 @@ async function cityArea(city, c){
     if (store.labels.has(key)) continue;
     store.labels.set(key, {key, city: city.id, num: a.num + a.letter, street: a.street, ...p, bld: null});
   }
+  // a sparse source (a council, or a layer that covers only part of a city) takes over only around its own numbers
+  if (city.sparse){ for (const f of feats){ const p = fpt(f); if (p) store.cityBoxes.push({c: p, d: 0.0004, blds: false}); } return; }
   store.cityBoxes.push({c, d, blds: !city.noBlds});
 }
 // a city with numbers only: where along the street its sign for the number stands (the typed letter preferred)
