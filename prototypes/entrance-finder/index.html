@@ -908,7 +908,32 @@ REGIONAL.push(
     numUrl: AGOL('services3.arcgis.com', 'bpRpraFTxxp2yp0a', 'address'), numLayer:1,
     numWhere: n => `HOUSE_NO='${n}' OR HOUSE_NO LIKE '${n}_'`, numFields:'STR_NAME,HOUSE_NO', num: a => ({...numLetter(a.HOUSE_NO), street: a.STR_NAME}) },
 );
-CITIES.push(...REGIONAL);
+// the national address layer (published by the Land Enforcement Authority): the last source in line, for every place no
+// city covers, and the filler for the partial sources above it
+const NATIONAL = { id:'il', name:'הרשות לאכיפה במקרקעין', box:[29.4, 34.2, 33.4, 35.9], sparse: true, noBlds: true, url:'https://services9.arcgis.com',
+  numUrl: AGOL('services9.arcgis.com', 'YHLZihrmjYRMHnll', 'כתובות'), numLayer:0,
+  numWhere: n => `HOUSE_NUM=${n} AND STR_NAME IS NOT NULL`, numFields:'OBJECTID,STR_NAME,HOUSE_NUM,ENTRY_LETR', num: mapiNum };
+CITIES.push(...REGIONAL, NATIONAL);
+// a number feature's parsed address (features brought in from the national layer carry their own)
+const numOf = (city, f) => f.parsed || city.num(f.attributes);
+// a source's house numbers around c (only those numbered n, when given). A partial source is completed from the national
+// layer; national points never enter the area of a city that has its own data
+async function cityNums(city, c, d, n){
+  const ask = src => cityQuery(src, 'num', c, d, n ? src.numWhere(n) : undefined);
+  if (!city.sparse) return ask(city);
+  const [own, nat] = await Promise.all([city === NATIONAL ? null : ask(city), ask(NATIONAL)]);
+  if (!own && !nat) return null;
+  const mine = (own || []).map(f => ({p: fpt(f), num: numOf(city, f).num})).filter(x => x.p);
+  const extra = (nat || []).filter(f => {
+    const p = fpt(f); if (!p) return false;
+    const k = cityOf(p); if (k && !k.sparse) return false;
+    const a = mapiNum(f.attributes);
+    if (mine.some(x => x.num === a.num && dist(x.p, p) < 25)) return false;
+    f.parsed = a; f.attributes = {OBJECTID: 'il' + f.attributes.OBJECTID};
+    return true;
+  });
+  return [...(own || []), ...extra];
+}
 const cityOf = p => CITIES.find(c => p.lat > c.box[0] && p.lat < c.box[2] && p.lng > c.box[1] && p.lng < c.box[3] && (!c.poly || inPoly(p, c.poly)) && (!c.polys || c.polys.some(r => inPoly(p, r) || wallDist(p, r) < 40)) && (!c.holes || !c.holes.some(r => inPoly(p, r)))) || null;
 const credited = new Set();
 // a city may have a second, newer numbers layer with the same fields (numAlso): both are asked, the newer one wins
@@ -945,16 +970,16 @@ const fpt = f => !f.geometry ? null : f.geometry.x != null ? {lat: f.geometry.y,
 // the city's numbers and buildings for the loaded area (numbers replace OpenStreetMap's near them)
 async function cityArea(city, c){
   const d = 0.0022; // a little wider than OpenStreetMap's area, whose buildings and streets run past its edge
-  const [feats, blds] = await Promise.all([cityQuery(city, 'num', c, d), city.noBlds ? [] : cityQuery(city, 'bld', c, d)]);
+  const [feats, blds] = await Promise.all([cityNums(city, c, d), city.noBlds ? [] : cityQuery(city, 'bld', c, d)]);
   // if a layer did not answer, the area stays OpenStreetMap's whole
   if (!feats || (!city.noBlds && (!blds || !blds.length))) return;
   if (city.sparse && !feats.length) return; // a village the council's layer leaves out keeps the general map's numbers
   for (const f of blds){ const pts = ring(f); if (pts.length > 2) store.cityBlds.set(city.id + 'b' + (f.attributes.OBJECTID ?? f.attributes.UniqueId ?? pts[0].lat), {pts, city: city.id, ...city.bld(f.attributes)}); }
   for (const f of feats){
     const p = fpt(f); if (!p) continue;
-    const a = city.num(f.attributes);
+    const a = numOf(city, f);
     if (!a.num) continue;
-    const key = city.id + (f.attributes.OBJECTID ?? f.attributes.UniqueId ?? `${p.lat},${p.lng}`);
+    const key = f.parsed ? f.attributes.OBJECTID : city.id + (f.attributes.OBJECTID ?? f.attributes.UniqueId ?? `${p.lat},${p.lng}`);
     if (store.labels.has(key)) continue;
     store.labels.set(key, {key, city: city.id, num: a.num + a.letter, street: a.street, ...p, bld: null});
   }
@@ -965,9 +990,9 @@ async function cityArea(city, c){
 // a city with numbers only: where along the street its sign for the number stands (the typed letter preferred)
 async function citySign(city, t){
   const m = String(t.num).match(/^(\d+)([א-ת]?)$/); if (!m) return null;
-  const feats = await cityQuery(city, 'num', t, 0.008, city.numWhere(m[1]));
+  const feats = await cityNums(city, t, 0.008, m[1]);
   const st = streetKey(t.street), words = n => streetKey(n).split(' ').filter(Boolean);
-  const all = (feats || []).map(f => ({p: fpt(f), ...city.num(f.attributes)})).filter(x => x.p && x.num === m[1] && dist(t, x.p) < 900);
+  const all = (feats || []).map(f => ({p: fpt(f), ...numOf(city, f)})).filter(x => x.p && x.num === m[1] && dist(t, x.p) < 900);
   const exact = all.filter(x => !st || streetKey(x.street) === st);
   const pool = exact.length ? exact : all.filter(x => streetHolds(x.street, st));
   pool.sort((a, b) => ((b.letter === m[2]) - (a.letter === m[2])) || dist(t, a.p) - dist(t, b.p));
@@ -980,16 +1005,16 @@ async function cityBuildings(city, t){
   const base = m[1], letter = m[2], st = streetKey(t.street);
   // when only the street is known (the pin is mid-street), the number may be further along it
   const box = t.exact === false ? 0.008 : 0.004, reach = t.exact === false ? 900 : 400;
-  const numFeats = await cityQuery(city, 'num', t, box, city.numWhere(base));
+  const numFeats = await cityNums(city, t, box, base);
   // the street's name as typed; the city often writes it surname first ("שינקין מנחם" for שינקין). The exact name wins,
   // and only when the city has no street by that exact name does a name holding all the typed words count
   // (so עזרא never falls to אבן עזרא, which has its own street)
   const words = n => streetKey(n).split(' ').filter(Boolean);
-  const hasExact = (numFeats || []).some(f => streetKey(city.num(f.attributes).street) === st);
+  const hasExact = (numFeats || []).some(f => streetKey(numOf(city, f).street) === st);
   const same = name => !st || !name || streetKey(name) === st
     || (!hasExact && streetHolds(name, st));
-  const signs = (numFeats || []).filter(f => f.geometry && city.num(f.attributes).num === base && same(city.num(f.attributes).street))
-    .map(f => ({p: fpt(f), letter: city.num(f.attributes).letter}))
+  const signs = (numFeats || []).filter(f => f.geometry && numOf(city, f).num === base && same(numOf(city, f).street))
+    .map(f => ({p: fpt(f), letter: numOf(city, f).letter}))
     .filter(s => dist(t, s.p) < reach);
   let cands = [];
   if (city.byNumber){
