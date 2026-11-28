@@ -75,7 +75,11 @@ function rank(q: string, res: Raw[]): AddressResult[] {
   const numAt = qt.findIndex(t => /^\d/.test(t));
   const typedStreet = (numAt > 0 ? qt.slice(0, numAt) : numAt < 0 ? qt : []).filter(t => !/\d/.test(t));
   const seen = new Set<string>();
-  return res.filter(r => hasHebrew(r.line1 + r.line2))
+  const houses = res.filter(r => r.src === 'city' && qNum && nn(r.housenumber) === nn(qNum));
+  const streetOnly = (r: Raw) => r.src !== 'city' && nn(r.housenumber) !== nn(qNum) && houses.some(h =>
+    Math.abs(h.lat - r.lat) < 0.03 && Math.abs(h.lng - r.lng) < 0.03
+    && toks(r.street || r.line1).filter(t => !NOISE.has(t) && !/\d/.test(t)).some(t => toks(h.street).includes(t)));
+  return res.filter(r => hasHebrew(r.line1 + r.line2) && !streetOnly(r))
     .map(r => {
       const l1 = toks(r.line1), l2 = toks(r.line2); let s = 0;
       for (const t of qt) { if (l1.includes(t)) s += 1; if (l2.includes(t)) s += 3; }
@@ -84,7 +88,7 @@ function rank(q: string, res: Raw[]): AddressResult[] {
       // the street as typed: whole (+2), being completed ("עזרא" → "עזרא הסופר", 0), or a different street that only contains the word (-4)
       const st = toks(r.street).filter(t => !/\d/.test(t) && !NOISE.has(t));
       if (st.length && typedStreet.length) {
-        if (st.every(t => qt.includes(t))) s += 2;
+        if (st.every(t => qt.includes(t))) s += typedStreet.every(t => l2.includes(t) || st.some(w => w.startsWith(t))) ? 2 : -3;
         else if (!typedStreet.every((t, i) => st[i] === t || (i === typedStreet.length - 1 && (st[i] || '').startsWith(t)))) s -= 4;
       }
       // the city still being typed: "ירו" already points to ירושלים
@@ -92,7 +96,8 @@ function rank(q: string, res: Raw[]): AddressResult[] {
       return { r: { ...r, exact: !qNum || nn(r.housenumber) === nn(qNum), qNum }, s };
     })
     .sort((a, b) => b.s - a.s).map(x => x.r)
-    .filter((r, _, all) => r.src === 'city' || !all.some(c => c.src === 'city' && nn(c.housenumber) === nn(r.housenumber) && near(c, r)))
+    .filter((r, i, all) => !(r.src === 'city' ? all.slice(0, i) : all)
+      .some(c => c.src === 'city' && nn(c.housenumber) === nn(r.housenumber) && near(c, r)))
     .filter(r => { const k = r.line1 + '|' + r.line2; if (seen.has(k)) return false; seen.add(k); return true; })
     .slice(0, 6);
 }
@@ -131,6 +136,106 @@ async function tlvLookup(q: string, signal?: AbortSignal): Promise<Raw[]> {
   } catch { return []; } finally { clearTimeout(tm); }
 }
 
+// ---------- the typed city ----------
+// A city the user typed is binding: a result anywhere else is never shown (a wrong city in an emergency is worse
+// than no result). The city is what follows the house number, or the last comma.
+function typedCity(q: string): string[] {
+  const comma = q.lastIndexOf(',');
+  if (comma >= 0) return toks(q.slice(comma + 1)).filter(t => !/\d/.test(t));
+  const qt = toks(q).filter(t => !NOISE.has(t));
+  const i = qt.findIndex(t => /^\d/.test(t));
+  if (i < 0) return [];
+  const rest = qt.slice(i + 1);
+  if (/^\d+$/.test(qt[i]) && typedNum(qt) !== qt[i]) rest.shift(); // the house letter written apart
+  return rest.filter(t => !/\d/.test(t));
+}
+
+type Box = [number, number, number, number]; // south, west, north, east
+// "קריית" / "קרית", "תל-אביב" / "תל אביב–יפו"
+const placeName = (s: string) => toks(s.replace(/[–־]/g, ' ')).join(' ').replace(/יי/g, 'י').replace(/וו/g, 'ו');
+const cityCache = new Map<string, Box[]>();
+// where the typed city (or one still being typed) lies; empty when it is not a known place
+async function cityBoxes(words: string[], typing: boolean, signal?: AbortSignal): Promise<Box[]> {
+  const typed = placeName(words.join(' '));
+  if (typed.length < 2) return [];
+  const key = `${typing}|${typed}`, hit = cityCache.get(key); if (hit) return hit;
+  try {
+    const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(words.join(' '))}&limit=10&lang=default&bbox=${IL_BBOX}&osm_tag=place`, { signal });
+    if (!r.ok) return [];
+    const found = ((await r.json()).features || []) as { geometry: { coordinates: number[] }; properties: { name?: string; osm_value?: string; extent?: number[] } }[];
+    const places = found.filter(f => ['city', 'town', 'village', 'hamlet', 'municipality'].includes(f.properties.osm_value || ''))
+      .map(f => ({ f, name: placeName(f.properties.name || '') }));
+    const exact = places.filter(x => x.name === typed);
+    const boxes = (exact.length && !typing ? exact : places.filter(x => x.name.startsWith(typed))).map(({ f }): Box => {
+      const [lng, lat] = f.geometry.coordinates, e = f.properties.extent; // [west, north, east, south]
+      const d = f.properties.osm_value === 'city' ? 0.06 : f.properties.osm_value === 'town' ? 0.035 : 0.018;
+      return e ? [e[3] - 0.004, e[0] - 0.004, e[1] + 0.004, e[2] + 0.004] : [lat - d, lng - d, lat + d, lng + d];
+    });
+    if (boxes.length) cityCache.set(key, boxes);
+    return boxes;
+  } catch { return []; }
+}
+const inBoxes = (r: { lat: number; lng: number }, boxes: Box[]) =>
+  boxes.some(([s, w, n, e]) => r.lat >= s && r.lat <= n && r.lng >= w && r.lng <= e);
+
+// neighbouring cities' areas overlap, so a result naming another town is dropped too. A result with no town, or one
+// naming only its regional council (villages often do), is left to the area check.
+function sameTown(line2: string, words: string[]): boolean {
+  const town = placeName(line2), typed = placeName(words.join(' '));
+  if (!town || typed.length < 2 || town.includes('מועצה')) return true;
+  const a = town.split(' '), b = typed.split(' ');
+  return b.every(w => a.some(t => t.startsWith(w))) || a.every(t => b.includes(t));
+}
+
+// ---------- the address databases ----------
+// The open map lacks many house numbers, so the street and number are also looked up, inside the typed city, in the
+// national address layer, and in the city's own layer for the towns the national one leaves out.
+type Source = { url: string; street: string; num: string; letter: string; town?: string; name?: string };
+const SOURCES: Source[] = [
+  { url: `https://services9.arcgis.com/YHLZihrmjYRMHnll/arcgis/rest/services/${encodeURIComponent('כתובות')}/FeatureServer/0`,
+    street: 'STR_NAME', num: 'HOUSE_NUM', letter: 'ENTRY_LETR', town: 'SETL_NAME' },
+  { url: `https://services7.arcgis.com/ZhclrUJXdDtuFOnU/arcgis/rest/services/${encodeURIComponent('כתובות_שפרעם_PACK')}/FeatureServer/5`,
+    street: 'רחוב', num: 'מספר_בית', letter: 'כניסה', name: 'שפרעם' },
+  { url: 'https://services5.arcgis.com/IpGSdxothJa3EdGn/arcgis/rest/services/Addresses/FeatureServer/1',
+    street: 'שם_רחוב', num: 'HOUSE_NUM', letter: 'ENTRY_LETR', name: 'באקה אל-גרבייה' },
+  { url: 'https://services-eu1.arcgis.com/fMmmWYS9vQDdl2iD/arcgis/rest/services/address/FeatureServer/0',
+    street: 'street_n_1', num: 'house_num', letter: 'entrance', name: 'דיר אל-אסד' },
+];
+
+type Feature = { attributes: Record<string, string | number | null>; geometry?: { x?: number; y?: number; paths?: number[][][] } };
+async function dataLookup(q: string, boxes: Box[], signal?: AbortSignal): Promise<Raw[]> {
+  const qt = toks(q).filter(t => !NOISE.has(t)), m = typedNum(qt).match(/^(\d+)[א-ת]?$/);
+  // the street as typed, apostrophes kept: they and quotes are written many ways ("פלמ\"ח", "ר'פארי"), so they match anything
+  const words = abbr(q).split(',')[0].split(/\d/)[0].split(/[\s\-–־.]+/)
+    .filter(w => w && !NOISE.has(w.replace(/["'״׳]/g, ''))).map(w => w.replace(/["'״׳%_]+/g, '%'));
+  if (!m || !words.length || (typedCity(q).length && !boxes.length)) return [];
+  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 5000);
+  signal?.addEventListener('abort', () => ctrl.abort());
+  const ask = async (src: Source, box?: Box): Promise<Raw[]> => {
+    const where = [...words.map(x => `${src.street} LIKE '%${x}%'`), `${src.num}=${+m[1]}`].join(' AND ');
+    const area = box ? `&geometry=${box[1]},${box[0]},${box[3]},${box[2]}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects` : '';
+    const url = `${src.url}/query?f=json&where=${encodeURIComponent(where)}${area}&outSR=4326&returnGeometry=true&resultRecordCount=40&outFields=`
+      + encodeURIComponent([src.street, src.num, src.letter, src.town].filter(Boolean).join(','));
+    const j = await (await fetch(url, { signal: ctrl.signal })).json();
+    return ((j.features || []) as Feature[]).flatMap(f => {
+      const a = f.attributes, g = f.geometry, path = g?.paths?.[0];
+      // a point, or the national layer's short stroke (its middle)
+      const lat = path ? (path[0][1] + path[path.length - 1][1]) / 2 : g?.y;
+      const lng = path ? (path[0][0] + path[path.length - 1][0]) / 2 : g?.x;
+      const street = String(a[src.street] || '').trim();
+      if (lat === undefined || lng === undefined || !street) return [];
+      const letter = String(a[src.letter] || '').replace(/[^א-ת]/g, '').slice(0, 1);
+      const hn = `${a[src.num]}${letter}`;
+      const line2 = src.name || String(a[src.town as string] || '').trim();
+      return [{ lat, lng, line1: `${street} ${hn}`, line2, street, housenumber: hn, src: 'city' as const }];
+    });
+  };
+  try {
+    const areas = boxes.length ? boxes.slice(0, 3) : [undefined]; // none typed: the whole country
+    return (await Promise.all(areas.flatMap(box => SOURCES.map(src => ask(src, box).catch(() => []))))).flat();
+  } finally { clearTimeout(tm); }
+}
+
 // a city half typed after the number ("עזרא 5 י") confuses the search, so it also runs without that last word;
 // the ranking then prefers the city that starts with it
 function withoutPartialCity(q: string): string | null {
@@ -139,17 +244,26 @@ function withoutPartialCity(q: string): string | null {
   return i >= 0 && t.length > i + 1 && !/\d/.test(t[t.length - 1]) ? t.slice(0, -1).join(' ') : null;
 }
 
+// every result gathered, only those in the typed city kept, then ranked
+async function search(q: string, maps: Promise<Raw[]>[], typing: boolean, signal?: AbortSignal): Promise<AddressResult[]> {
+  const city = typedCity(q);
+  const boxes = city.length ? cityBoxes(city, typing, signal) : Promise.resolve<Box[]>([]);
+  const [box, tlv, data, found] = await Promise.all([
+    boxes, tlvLookup(q, signal), boxes.then(b => dataLookup(q, b, signal)), Promise.all(maps),
+  ]);
+  const all = [...tlv, ...data, ...found.flat()];
+  return rank(q, box.length ? all.filter(r => inBoxes(r, box) && sameTown(r.line2, city)) : all);
+}
+
 export async function suggestAddresses(q: string, signal?: AbortSignal): Promise<AddressResult[]> {
   q = abbr(q); // the searches do not know ת"א or י"ם
   const q2 = withoutPartialCity(q);
-  const [a, b, c] = await Promise.all([photon(q, signal).catch(() => []), q2 ? photon(q2, signal).catch(() => []) : [], tlvLookup(q, signal)]);
-  return rank(q, [...c, ...a, ...b]);
+  return search(q, [photon(q, signal).catch(() => []), ...(q2 ? [photon(q2, signal).catch(() => [])] : [])], true, signal);
 }
 
 export async function lookupAddress(q: string): Promise<AddressResult[]> {
   q = abbr(q);
-  const [a, b, c] = await Promise.all([nominatim(q).catch(() => []), photon(q).catch(() => []), tlvLookup(q)]);
-  return rank(q, [...c, ...a, ...b]);
+  return search(q, [nominatim(q).catch(() => []), photon(q).catch(() => [])], false);
 }
 
 // the map page opens straight on this result: no second search there

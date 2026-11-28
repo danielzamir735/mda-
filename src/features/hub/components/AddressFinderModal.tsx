@@ -200,8 +200,11 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     setBusy(true); setMessage('');
     const res = await lookupAddress(q);
     setBusy(false);
-    if (!res.length) { setSuggestions([]); setMessage('לא מצאתי את הכתובת. נסו להוסיף עיר'); return; }
-    if (res.length === 1 || res[0].exact) { open(res[0]); return; }
+    if (!res.length) { setSuggestions([]); setMessage('לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר'); return; }
+    // the same address in two places (no city typed): the user chooses, the first is never opened for them
+    const elsewhere = res.some(r => r.exact && (Math.abs(r.lat - res[0].lat) > 0.02 || Math.abs(r.lng - res[0].lng) > 0.02));
+    // only the house that was asked for opens by itself; a near miss (maybe another street) is shown to be chosen
+    if (res[0].exact && !elsewhere) { open(res[0]); return; }
     setSuggestions(res); setMessage('בחרו את הכתובת המתאימה');
   };
 
@@ -369,7 +372,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
                   {r.line2 && <span className="block text-xs text-gray-600 dark:text-emt-muted">{r.line2}</span>}
                   {/* the map knows the street but not the number typed: say so before the tap */}
                   {!r.exact && r.qNum && !r.housenumber && (
-                    <span className="block text-xs font-semibold text-amber-800 dark:text-amber-300">מספר {r.qNum} לא רשום במפה, יסומן הרחוב</span>
+                    <span className="block text-xs font-semibold text-amber-800 dark:text-amber-300">מספר {r.qNum} לא אומת בחיפוש, המפה תנסה לאתר אותו</span>
                   )}
                 </span>
               </button>
