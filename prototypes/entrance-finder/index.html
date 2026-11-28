@@ -708,6 +708,8 @@ const MORE_CITIES = [
   { id:'km', name:'עיריית קריית מלאכי', box:[31.717, 34.732, 31.745, 34.76], poly: toPts([[31.74376,34.74309],[31.73981,34.74569],[31.74062,34.74789],[31.73936,34.75024],[31.73998,34.75071],[31.7399,34.75223],[31.73807,34.75521],[31.73789,34.75692],[31.73615,34.75875],[31.73548,34.7579],[31.7338,34.7581],[31.73226,34.75656],[31.7283,34.75018],[31.72065,34.7436],[31.71808,34.74047],[31.72457,34.73384],[31.72673,34.73326],[31.73036,34.73572],[31.73418,34.73427],[31.73661,34.73437],[31.73689,34.74123],[31.74376,34.74309]]), noBlds: true,
     url:'https://services6.arcgis.com', numUrl: AGOL('services6.arcgis.com', 'umvQBavFaD4lkAZ3', 'מספרי_בתים_קריית_מלאכי'), numLayer:0,
     numWhere: n => `HouseNum LIKE '${n}%'`, numFields:'FID,StName,HouseNum',
+    // the city's newer address layer (2024), same fields; the older one fills in the numbers it lacks
+    numAlso: {url: AGOL('services3.arcgis.com', 'XBDMqmX1PKcVQCKG', 'כתובות_וחלקות_–_שכבת_צפייה'), layer: 0, fields: 'OBJECTID,StName,HouseNum'},
     num: a => ({...numLetter(a.HouseNum), street: a.StName}) },
   { id:'oa', name:'עיריית אור עקיבא', box:[32.48, 34.911, 32.525, 34.932], poly: toPts([[32.52366,34.92922],[32.50684,34.9307],[32.4946,34.9251],[32.48067,34.91979],[32.48159,34.91701],[32.48434,34.91305],[32.48884,34.91723],[32.49355,34.91853],[32.49633,34.91803],[32.50969,34.91211],[32.51166,34.91178],[32.52311,34.91449],[32.52403,34.9211],[32.52366,34.92922]]), noBlds: true,
     url:'https://services9.arcgis.com', numUrl: AGOL('services9.arcgis.com', 'kStxd97qYN1pEumt', 'כתובות_2024'), numLayer:39,
@@ -833,7 +835,22 @@ const CITIES = [
 CITIES.unshift(...MORE_CITIES, ...MORE_CITIES_2);
 const cityOf = p => CITIES.find(c => p.lat > c.box[0] && p.lat < c.box[2] && p.lng > c.box[1] && p.lng < c.box[3] && (!c.poly || inPoly(p, c.poly)) && (!c.polys || c.polys.some(r => inPoly(p, r) || wallDist(p, r) < 40))) || null;
 const credited = new Set();
+// a city may have a second, newer numbers layer with the same fields (numAlso): both are asked, the newer one wins
+// where both have the same street and number close together, and the older one fills in what the newer one lacks
 async function cityQuery(city, kind, c, d, where){
+  if (kind === 'num' && city.numAlso){
+    const [older, newer] = await Promise.all([cityQuery1(city, kind, c, d, where),
+      cityQuery1({...city, numUrl: city.numAlso.url, numLayer: city.numAlso.layer, numFields: city.numAlso.fields}, kind, c, d, where)]);
+    if (!newer) return older;
+    newer.forEach(f => { f.attributes.OBJECTID = 'n' + f.attributes.OBJECTID; });
+    const seen = newer.map(f => ({...city.num(f.attributes), p: fpt(f)}));
+    const same = f => { const a = city.num(f.attributes), p = fpt(f);
+      return seen.some(b => b.p && p && b.num === a.num && b.letter === a.letter && streetKey(b.street) === streetKey(a.street) && dist(b.p, p) < 40); };
+    return [...newer, ...(older || []).filter(f => !same(f))];
+  }
+  return cityQuery1(city, kind, c, d, where);
+}
+async function cityQuery1(city, kind, c, d, where){
   const layer = kind === 'num' ? city.numLayer : city.bldLayer;
   const fields = (kind === 'num' ? city.numFields : city.bldFields) || '*';
   const env = [c.lng - d*1.18, c.lat - d, c.lng + d*1.18, c.lat + d].join(',');
