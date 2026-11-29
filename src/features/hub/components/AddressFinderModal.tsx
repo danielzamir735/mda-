@@ -79,6 +79,13 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   useEffect(() => () => { clearTimeout(sugTimer.current); sugAbort.current?.abort(); }, []);
 
+  // a search that found nothing must not leave the previous address marked, or its navigation buttons active
+  const unmark = () => {
+    setShown(null);
+    pending.current = null;
+    frameRef.current?.contentWindow?.postMessage({ type: 'ef-clear' }, MAP_ORIGIN);
+  };
+
   // the explanation shows only the first time (the modal is mounted only while open)
   const [showIntro, setShowIntro] = useState(() => {
     try { return localStorage.getItem(INTRO_KEY) !== '1'; } catch { return true; }
@@ -200,7 +207,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     setBusy(true); setMessage('');
     const res = await lookupAddress(q);
     setBusy(false);
-    if (!res.length) { setSuggestions([]); setMessage('לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר'); return; }
+    if (!res.length) { unmark(); setSuggestions([]); setMessage('לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר'); return; }
     // the same address in two places (no city typed): the user chooses, the first is never opened for them
     const elsewhere = res.some(r => r.exact && (Math.abs(r.lat - res[0].lat) > 0.02 || Math.abs(r.lng - res[0].lng) > 0.02));
     // only the house that was asked for opens by itself; a near miss (maybe another street) is shown to be chosen

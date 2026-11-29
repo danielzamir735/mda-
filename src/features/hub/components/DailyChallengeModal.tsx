@@ -3405,14 +3405,23 @@ export default function DailyChallengeModal({ isOpen, onClose }: Props) {
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-center justify-center p-6" // theme-ok: modal scrim
             dir={dir}
+            onClick={e => { if (e.target === e.currentTarget) setShowCompetitionJoin(false); }}
           >
             <motion.div
               initial={{ scale: 0.88, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.92, opacity: 0, y: 10 }}
               transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-              className="bg-page border border-amber-400/25 rounded-3xl p-6 w-full max-w-sm shadow-[0_0_60px_rgba(251,191,36,0.12)]"
+              className="relative bg-page border border-amber-400/25 rounded-3xl p-6 w-full max-w-sm shadow-[0_0_60px_rgba(251,191,36,0.12)]"
             >
+              <button
+                type="button"
+                onClick={() => setShowCompetitionJoin(false)}
+                className="absolute top-3 end-3 w-10 h-10 rounded-full bg-surface border border-line flex items-center justify-center text-fg-muted active:scale-90 transition-transform"
+                aria-label={t('dcClose')}
+              >
+                <X size={18} />
+              </button>
               <div className="flex flex-col items-center gap-5">
                 <div className="w-16 h-16 rounded-2xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center shadow-[0_0_24px_rgba(251,191,36,0.2)]">
                   <Trophy size={30} className="text-amber-800 dark:text-amber-400" />
