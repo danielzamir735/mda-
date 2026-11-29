@@ -110,7 +110,10 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   const [roughHint, setRoughHint] = useState(false);
   const watchRef = useRef<number | null>(null);
   const lastPos = useRef<GeolocationPosition | null>(null);
+  const noFix = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const postPos = (p: GeolocationPosition) => {
+    // a position, from whichever request, proves location works: any note about it goes away
+    clearTimeout(noFix.current); setLoc('granted'); setHowTo(false);
     lastPos.current = p;
     setAccuracy(a => (a == null ? p.coords.accuracy : Math.min(a, p.coords.accuracy)));
     const win = frameRef.current?.contentWindow;
@@ -126,7 +129,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
       if (err.code === err.PERMISSION_DENIED) { setLoc('denied'); if (watchRef.current != null) navigator.geolocation.clearWatch(watchRef.current); watchRef.current = null; }
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
   };
-  useEffect(() => () => { if (watchRef.current != null) navigator.geolocation.clearWatch(watchRef.current); }, []);
+  useEffect(() => () => { clearTimeout(noFix.current); if (watchRef.current != null) navigator.geolocation.clearWatch(watchRef.current); }, []);
   // still only a rough position after a while: usually "precise location" is off for the browser
   useEffect(() => {
     if (loc !== 'granted') return;
@@ -135,14 +138,16 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   }, [loc]);
   const askLocation = () => {
     if (!navigator.geolocation) { setLoc('unavailable'); return; }
-    setLoc('asking');
+    setLoc('asking'); clearTimeout(noFix.current);
     navigator.geolocation.getCurrentPosition(
-      p => {
-        setLoc('granted'); setHowTo(false);
-        postPos(p);
+      p => { postPos(p); followPosition(); },
+      err => {
+        if (err.code === err.PERMISSION_DENIED) { setLoc('denied'); return; }
+        // slow or momentarily without a signal (indoors) is not "turned off": keep listening, and only say
+        // something if still nothing has arrived after a while
         followPosition();
+        noFix.current = setTimeout(() => { if (!lastPos.current) setLoc('unavailable'); }, 20000);
       },
-      err => setLoc(err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable'),
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 },
     );
   };
@@ -329,11 +334,13 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
             <div className="flex items-start gap-2">
               <Navigation size={16} className="shrink-0 mt-0.5 text-amber-800 dark:text-amber-300" />
               <div className="min-w-0 flex-1">
-                <p className="font-bold text-gray-900 dark:text-emt-light">כדי שהשירות יעבוד, צריך להפעיל את המיקום בטלפון</p>
+                <p className="font-bold text-gray-900 dark:text-emt-light">
+                  {loc === 'denied' ? 'כדי שהשירות יעבוד, צריך להפעיל את המיקום בטלפון' : 'עדיין לא התקבל מיקום'}
+                </p>
                 <p className="text-gray-600 dark:text-emt-muted leading-snug mt-0.5">
                   {loc === 'denied'
                     ? 'המיקום כבוי או חסום לדפדפן, ולכן המפה לא יודעת איפה אתה ביחס לבניין. אפשר לחפש כתובת גם בינתיים.'
-                    : 'המיקום (GPS) בטלפון כבוי, או שאין כרגע קליטה. הפעילו אותו ולחצו "נסה שוב".'}
+                    : 'אם המיקום כבוי, הפעילו אותו. אם הוא דולק, כנראה אין כרגע קליטה (למשל בתוך מבנה). ממשיכים לנסות, והמפה תתעדכן לבד.'}
                 </p>
                 {howTo && (
                   <ol className="list-decimal pr-4 mt-1.5 space-y-0.5 text-gray-700 dark:text-emt-light">
