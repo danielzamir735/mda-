@@ -1,9 +1,10 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { Square, Zap, Volume2, VolumeX, Save, Trash2, RotateCcw, Syringe, HeartPulse, ListChecks, X, Share2, Check, HeartHandshake, ChevronLeft, Activity } from 'lucide-react';
 import { useMetronomeStore, type BpmValue, type Rhythm } from '../../store/metronomeStore';
 import type { ShockLog, CprEvent } from '../../store/vitalsLogStore';
 import { useTranslation, translate } from '../../i18n';
 import { useCprCoach, nextAmioDose } from './hooks/useCprCoach';
+import { BEAT_EVENT } from './hooks/useMetronome';
 import { CYCLE_SEC, EPI_INTERVAL_OPTIONS, H_AND_T, RHYTHM_LABEL_KEYS, disclaimer } from './cprProtocol';
 
 // ── global keyframes (injected once) ─────────────────────────────────────────
@@ -346,6 +347,26 @@ function HtSheet({ status, onToggle, onClose }: { status: Record<string, boolean
   );
 }
 
+// A frame around the screen that lights up on each compression beat: for noise, and for anyone who cannot
+// hear the click. Only the frame, so the screen stays readable. Drawn without re-rendering on every beat.
+function BeatFrame() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const flash = () => ref.current?.animate?.([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: 'ease-out' });
+    window.addEventListener(BEAT_EVENT, flash);
+    return () => window.removeEventListener(BEAT_EVENT, flash);
+  }, []);
+  return (
+    <div
+      ref={ref}
+      aria-hidden="true"
+      data-beat-frame
+      className="absolute inset-0 z-30 pointer-events-none opacity-0"
+      style={{ boxShadow: 'inset 0 0 0 8px #f59e0b, inset 0 0 36px 8px rgba(245,158,11,0.55)' }}
+    />
+  );
+}
+
 // ── main component ────────────────────────────────────────────────────────────
 
 interface OverlayProps {
@@ -423,6 +444,8 @@ export default function CPRTimerOverlay({ onOpenAfterCall }: OverlayProps) {
 
   return (
     <div className="fixed inset-0 z-[60] bg-page text-fg flex flex-col select-none overflow-hidden">
+
+      <BeatFrame />
 
       {/* ── electric flash ── */}
       <div

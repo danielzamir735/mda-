@@ -1,6 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { useMetronomeStore } from '../../../store/metronomeStore';
 
+/** Fired on every metronome beat, also while the sound is off, so the screen can show the rhythm. */
+export const BEAT_EVENT = 'metronome-beat';
+
 export function useMetronome() {
   const { bpm, isPlaying, isAudioMuted } = useMetronomeStore();
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -27,18 +30,22 @@ export function useMetronome() {
     osc.stop(ctx.currentTime + 0.15);
   };
 
-  const shouldTick = isPlaying && !isAudioMuted;
-
   useEffect(() => {
-    if (shouldTick) {
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioContext();
+    if (isPlaying) {
+      if (!isAudioMuted) {
+        if (!audioCtxRef.current) {
+          audioCtxRef.current = new AudioContext();
+        }
+        if (audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume();
+        }
       }
-      if (audioCtxRef.current.state === 'suspended') {
-        audioCtxRef.current.resume();
-      }
-      playTick();
-      intervalRef.current = setInterval(playTick, 60000 / bpm);
+      const beat = () => {
+        window.dispatchEvent(new Event(BEAT_EVENT));
+        if (!isAudioMuted) playTick();
+      };
+      beat();
+      intervalRef.current = setInterval(beat, 60000 / bpm);
     } else {
       if (intervalRef.current) {
         clearInterval(intervalRef.current);
@@ -52,5 +59,5 @@ export function useMetronome() {
         intervalRef.current = null;
       }
     };
-  }, [shouldTick, bpm]);
+  }, [isPlaying, isAudioMuted, bpm]);
 }

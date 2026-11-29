@@ -1133,6 +1133,13 @@ function findBuilding(t){
   for (const b of B){ const d = Math.min(...b.pts.map(p => dist(t, p))); if (d < bd){ bd = d; best = b; } }
   return {b: best, hit: null};
 }
+// the app's search found nothing: the previous address must not stay marked as if it were the answer
+function clearTarget(){
+  loadSeq++; routeSeq++; target = null; dest = null; redBlds = []; hitLabel = null; follow = true;
+  clearMarkers(); setData('route', EMPTY); setNote(''); setExt(null);
+  $('bar').hidden = true; $('farNote').hidden = true; $('q').value = ''; $('clearBtn').hidden = true;
+  render(); frame(true);
+}
 function placePin(t){
   if (pinMarker) pinMarker.remove();
   const el = document.createElement('div');
@@ -1495,6 +1502,7 @@ function boot(){
     window.addEventListener('message', e => {
       if (e.source !== window.parent || !e.data) return;
       if (e.data.type === 'ef-goto') openFrom(new URLSearchParams(String(e.data.query || '')));
+      if (e.data.type === 'ef-clear') clearTarget();
       // the app got the location permission (perhaps after the map already asked and was refused): start again
       if (e.data.type === 'ef-locate'){ if (!target) follow = true; startWatch(); }
       // the app's own position updates: used instead of asking the browser again from inside the frame
