@@ -21,16 +21,22 @@ const nn = (s: string) => String(s ?? '').replace(/[\s'"׳״]/g, '');
 // the house number as typed, letter included even when written apart: "49 א", "49א" and "49-א" all give "49א"
 // A lone letter right after the number is a house letter when it is one of א-ו, or when more words follow it.
 // "5 י" at the end is the first letter of the city being typed (ירושלים), not house 5י.
-function typedNum(qt: string[]): string {
-  for (let i = 0; i < qt.length; i++) {
-    if (/^\d+[א-ת]$/.test(qt[i])) return qt[i];
-    if (/^\d+$/.test(qt[i])) {
-      const nx = qt[i + 1] || '';
-      return /^[א-ו]$/.test(nx) || (/^[א-ת]$/.test(nx) && qt[i + 2]) ? qt[i] + nx : qt[i];
-    }
-  }
-  return '';
+// Some streets end with a number ("סמטה 8", "רחוב 5022"): of numbers typed one after another, the last is the house.
+const NUMBER = /^\d+[א-ת]?$/;
+function houseAt(qt: string[]): number {
+  let i = qt.findIndex(t => NUMBER.test(t));
+  while (i >= 0 && NUMBER.test(qt[i + 1] || '')) i++;
+  return i;
 }
+function typedNum(qt: string[]): string {
+  const i = houseAt(qt);
+  if (i < 0) return '';
+  if (!/^\d+$/.test(qt[i])) return qt[i];
+  const nx = qt[i + 1] || '';
+  return /^[א-ו]$/.test(nx) || (/^[א-ת]$/.test(nx) && qt[i + 2]) ? qt[i] + nx : qt[i];
+}
+// the numbers that are part of a street's name
+const numbersIn = (words: string[]) => words.filter(t => /^\d+$/.test(t)).join(' ');
 const NOISE = new Set(['רחוב', 'רח', 'שדרות', 'שד']);
 // ת"א is one word (Tel Aviv), not the letters ת and א
 const abbr = (s: string) => String(s || '').replace(/(^|\s)ת["״']א(?=\s|,|$)/g, '$1תל אביב').replace(/(^|\s)י["״']ם(?=\s|,|$)/g, '$1ירושלים');
@@ -86,8 +92,9 @@ const near = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) 
 function rank(q: string, res: Raw[]): AddressResult[] {
   const qt = toks(q).filter(t => !NOISE.has(t)), qNum = typedNum(qt);
   const last = qt[qt.length - 1] || '';
-  const numAt = qt.findIndex(t => /^\d/.test(t));
-  const typedStreet = (numAt > 0 ? qt.slice(0, numAt) : numAt < 0 ? qt : []).filter(t => !/\d/.test(t));
+  const numAt = houseAt(qt);
+  const beforeHouse = numAt > 0 ? qt.slice(0, numAt) : numAt < 0 ? qt : [];
+  const typedStreet = beforeHouse.filter(t => !/\d/.test(t)), streetNum = numbersIn(beforeHouse);
   const seen = new Set<string>();
   const houses = res.filter(r => r.src === 'city' && qNum && nn(r.housenumber) === nn(qNum));
   const streetOnly = (r: Raw) => r.src !== 'city' && nn(r.housenumber) !== nn(qNum) && houses.some(h =>
@@ -97,7 +104,9 @@ function rank(q: string, res: Raw[]): AddressResult[] {
     .map(r => {
       const l1 = toks(r.line1), l2 = toks(r.line2); let s = 0;
       for (const t of qt) { if (l1.includes(t)) s += 1; if (l2.includes(t)) s += 3; }
-      if (qNum && nn(r.housenumber) === nn(qNum)) s += 1;
+      const otherStreet = !!streetNum && numbersIn(toks(r.street)) !== streetNum;
+      if (otherStreet) s -= 6;
+      if (qNum && !otherStreet && nn(r.housenumber) === nn(qNum)) s += 1;
       if (r.src === 'city') s += 3; // the city's own sign for this number
       // the street as typed: whole (+2), being completed ("עזרא" → "עזרא הסופר", 0), or a different street that only contains the word (-4)
       const st = toks(r.street).filter(t => !/\d/.test(t) && !NOISE.has(t));
@@ -107,7 +116,7 @@ function rank(q: string, res: Raw[]): AddressResult[] {
       }
       // the city still being typed: "ירו" already points to ירושלים
       if (last && !/\d/.test(last) && !l2.includes(last) && l2.some(t => t.startsWith(last))) s += 2;
-      return { r: { ...r, exact: !qNum || nn(r.housenumber) === nn(qNum), qNum }, s };
+      return { r: { ...r, exact: !otherStreet && (!qNum || nn(r.housenumber) === nn(qNum)), qNum }, s };
     })
     .sort((a, b) => b.s - a.s).map(x => x.r)
     .filter((r, i, all) => !(r.src === 'city' ? all.slice(0, i) : all)
@@ -157,7 +166,7 @@ function typedCity(q: string): string[] {
   const comma = q.lastIndexOf(',');
   if (comma >= 0) return toks(q.slice(comma + 1)).filter(t => !/\d/.test(t));
   const qt = toks(q).filter(t => !NOISE.has(t));
-  const i = qt.findIndex(t => /^\d/.test(t));
+  const i = houseAt(qt);
   if (i < 0) return [];
   const rest = qt.slice(i + 1);
   if (/^\d+$/.test(qt[i]) && typedNum(qt) !== qt[i]) rest.shift(); // the house letter written apart
@@ -230,8 +239,9 @@ type Feature = { attributes: Record<string, string | number | null>; geometry?: 
 async function dataLookup(q: string, boxes: Promise<Box[]>, signal?: AbortSignal): Promise<Raw[]> {
   const qt = toks(q).filter(t => !NOISE.has(t)), m = typedNum(qt).match(/^(\d+)[א-ת]?$/);
   // the street as typed, apostrophes kept: they and quotes are written many ways ("פלמ\"ח", "ר'פארי"), so they match anything
-  const words = abbr(q).split(',')[0].split(/\d/)[0].split(/[\s\-–־.]+/)
-    .filter(w => w && !NOISE.has(w.replace(/["'״׳]/g, ''))).map(w => w.replace(/["'״׳%_]+/g, '%'));
+  const typed = abbr(q).split(',')[0].split(/[\s\-–־.]+/).filter(w => w && !NOISE.has(w.replace(/["'״׳]/g, '')));
+  const words = typed.slice(0, Math.max(houseAt(typed.map(w => w.replace(/["'״׳]/g, ''))), 0))
+    .map(w => w.replace(/["'״׳%_]+/g, '%'));
   if (!m || !words.length) return [];
   const ask = async (src: Source, box?: Box, town?: string): Promise<Raw[]> => {
     const where = [...words.map(x => `${src.street} LIKE '%${x}%'`), `${src.num}=${+m[1]}`,
