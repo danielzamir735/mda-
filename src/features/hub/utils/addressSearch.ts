@@ -12,6 +12,7 @@ export type AddressResult = {
   exact: boolean;     // false when the user typed a number this result does not carry
   qNum: string;       // the house number the user typed
   src?: 'city';       // from the city's own list of house-number signs
+  nearby?: boolean;   // the house is listed under a neighbouring town, not the one typed
 };
 
 const IL_BBOX = '34.2,29.4,35.95,33.4';
@@ -37,9 +38,22 @@ const toks = (s: string) => abbr(s).replace(/[,.\-"'״׳]/g, ' ').split(/\s+/).f
 
 type Raw = Omit<AddressResult, 'exact' | 'qNum'>;
 
+// fetch that gives up after `ms`, and when the caller does: no single service may hold the whole search up
+async function timedFetch(url: string, ms: number, signal?: AbortSignal): Promise<Response> {
+  const ctrl = new AbortController(), stop = () => ctrl.abort();
+  const tm = setTimeout(stop, ms);
+  signal?.addEventListener('abort', stop);
+  if (signal?.aborted) stop();
+  try {
+    const r = await fetch(url, { signal: ctrl.signal });
+    const body = await r.text(); // read inside the time limit
+    return new Response(body, { status: r.status });
+  } finally { clearTimeout(tm); signal?.removeEventListener('abort', stop); }
+}
+
 async function photon(q: string, signal?: AbortSignal): Promise<Raw[]> {
   // lang=default returns the local (Hebrew) names; without it Photon follows the phone's language
-  const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lang=default&bbox=${IL_BBOX}`, { signal });
+  const r = await timedFetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lang=default&bbox=${IL_BBOX}`, 3500, signal);
   if (!r.ok) return [];
   const j = await r.json();
   return (j.features || []).map((f: { geometry: { coordinates: number[] }; properties: Record<string, string> }) => {
@@ -53,7 +67,7 @@ async function photon(q: string, signal?: AbortSignal): Promise<Raw[]> {
 }
 
 async function nominatim(q: string): Promise<Raw[]> {
-  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=il&accept-language=he&limit=7&q=${encodeURIComponent(q)}`);
+  const r = await timedFetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=il&accept-language=he&limit=7&q=${encodeURIComponent(q)}`, 3500);
   if (!r.ok) return [];
   const j = await r.json();
   return j.map((x: { lat: string; lon: string; name?: string; display_name: string; address?: Record<string, string> }) => {
@@ -160,7 +174,7 @@ async function cityBoxes(words: string[], typing: boolean, signal?: AbortSignal)
   if (typed.length < 2) return [];
   const key = `${typing}|${typed}`, hit = cityCache.get(key); if (hit) return hit;
   try {
-    const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(words.join(' '))}&limit=10&lang=default&bbox=${IL_BBOX}&osm_tag=place`, { signal });
+    const r = await timedFetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(words.join(' '))}&limit=10&lang=default&bbox=${IL_BBOX}&osm_tag=place`, 2500, signal);
     if (!r.ok) return [];
     const found = ((await r.json()).features || []) as { geometry: { coordinates: number[] }; properties: { name?: string; osm_value?: string; extent?: number[] } }[];
     const places = found.filter(f => ['city', 'town', 'village', 'hamlet', 'municipality'].includes(f.properties.osm_value || ''))
@@ -187,6 +201,14 @@ function sameTown(line2: string, words: string[]): boolean {
   return b.every(w => a.some(t => t.startsWith(w))) || a.every(t => b.includes(t));
 }
 
+// with no area to check against, a result has to name the typed town itself
+const namesTown = (line2: string, words: string[]) =>
+  placeName(words.join(' ')).length < 2 || (!!line2 && !line2.includes('מועצה') && sameTown(line2, words));
+
+// the typed town as a pattern for the databases, which write it their own way ("קרית" / "קריית", "נהריה" / "נהרייה")
+const townPattern = (words: string[]) => words.join(' ').replace(/יי/g, 'י').replace(/וו/g, 'ו')
+  .replace(/["'״׳%_\-–־ ]+/g, '%').replace(/([יו])/g, '$1%').replace(/%+/g, '%');
+
 // ---------- the address databases ----------
 // The open map lacks many house numbers, so the street and number are also looked up, inside the typed city, in the
 // national address layer, and in the city's own layer for the towns the national one leaves out.
@@ -203,20 +225,27 @@ const SOURCES: Source[] = [
 ];
 
 type Feature = { attributes: Record<string, string | number | null>; geometry?: { x?: number; y?: number; paths?: number[][][] } };
-async function dataLookup(q: string, boxes: Box[], signal?: AbortSignal): Promise<Raw[]> {
+// The databases are asked by the town's own name in them, so this works with no help from any other service,
+// and also by the town's area (villages and neighbours listed under another name), when that is known.
+async function dataLookup(q: string, boxes: Promise<Box[]>, signal?: AbortSignal): Promise<Raw[]> {
   const qt = toks(q).filter(t => !NOISE.has(t)), m = typedNum(qt).match(/^(\d+)[א-ת]?$/);
   // the street as typed, apostrophes kept: they and quotes are written many ways ("פלמ\"ח", "ר'פארי"), so they match anything
   const words = abbr(q).split(',')[0].split(/\d/)[0].split(/[\s\-–־.]+/)
     .filter(w => w && !NOISE.has(w.replace(/["'״׳]/g, ''))).map(w => w.replace(/["'״׳%_]+/g, '%'));
-  if (!m || !words.length || (typedCity(q).length && !boxes.length)) return [];
-  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 5000);
-  signal?.addEventListener('abort', () => ctrl.abort());
-  const ask = async (src: Source, box?: Box): Promise<Raw[]> => {
-    const where = [...words.map(x => `${src.street} LIKE '%${x}%'`), `${src.num}=${+m[1]}`].join(' AND ');
+  if (!m || !words.length) return [];
+  const ask = async (src: Source, box?: Box, town?: string): Promise<Raw[]> => {
+    const where = [...words.map(x => `${src.street} LIKE '%${x}%'`), `${src.num}=${+m[1]}`,
+      ...(town && src.town ? [`${src.town} LIKE '${town}%'`] : [])].join(' AND ');
     const area = box ? `&geometry=${box[1]},${box[0]},${box[3]},${box[2]}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects` : '';
     const url = `${src.url}/query?f=json&where=${encodeURIComponent(where)}${area}&outSR=4326&returnGeometry=true&resultRecordCount=40&outFields=`
       + encodeURIComponent([src.street, src.num, src.letter, src.town].filter(Boolean).join(','));
-    const j = await (await fetch(url, { signal: ctrl.signal })).json();
+    // one more try when the database does not answer: these services fail now and then
+    const get = async () => {
+      const j = await (await timedFetch(url, 4500, signal)).json();
+      if (j.error) throw new Error('query failed');
+      return j;
+    };
+    const j = await get().catch(() => (signal?.aborted ? { features: [] } : get()));
     return ((j.features || []) as Feature[]).flatMap(f => {
       const a = f.attributes, g = f.geometry, path = g?.paths?.[0];
       // a point, or the national layer's short stroke (its middle)
@@ -230,10 +259,13 @@ async function dataLookup(q: string, boxes: Box[], signal?: AbortSignal): Promis
       return [{ lat, lng, line1: `${street} ${hn}`, line2, street, housenumber: hn, src: 'city' as const }];
     });
   };
-  try {
-    const areas = boxes.length ? boxes.slice(0, 3) : [undefined]; // none typed: the whole country
-    return (await Promise.all(areas.flatMap(box => SOURCES.map(src => ask(src, box).catch(() => []))))).flat();
-  } finally { clearTimeout(tm); }
+  const city = typedCity(q), run = (src: Source, box?: Box, town?: string) => ask(src, box, town).catch(() => [] as Raw[]);
+  if (!city.length) return (await Promise.all(SOURCES.map(src => run(src)))).flat(); // the whole country
+  const town = townPattern(city);
+  const byName = SOURCES.filter(src => src.town || sameTown(src.name || '', city)).map(src => run(src, undefined, town));
+  const byArea = boxes.then(found => Promise.all(found.slice(0, 3).flatMap(box => SOURCES.map(src => run(src, box)))));
+  const [named, around] = await Promise.all([Promise.all(byName), byArea]);
+  return [...named.flat(), ...around.flat()];
 }
 
 // a city half typed after the number ("עזרא 5 י") confuses the search, so it also runs without that last word;
@@ -249,10 +281,19 @@ async function search(q: string, maps: Promise<Raw[]>[], typing: boolean, signal
   const city = typedCity(q);
   const boxes = city.length ? cityBoxes(city, typing, signal) : Promise.resolve<Box[]>([]);
   const [box, tlv, data, found] = await Promise.all([
-    boxes, tlvLookup(q, signal), boxes.then(b => dataLookup(q, b, signal)), Promise.all(maps),
+    boxes, tlvLookup(q, signal), dataLookup(q, boxes, signal), Promise.all(maps),
   ]);
   const all = [...tlv, ...data, ...found.flat()];
-  return rank(q, box.length ? all.filter(r => inBoxes(r, box) && sameTown(r.line2, city)) : all);
+  if (!city.length) return rank(q, all);
+  // in the typed town: by name and area; a database result naming the town counts even outside the area known for it
+  const here = all.filter(r => (box.length && inBoxes(r, box) && sameTown(r.line2, city))
+    || ((!box.length || r.src === 'city') && namesTown(r.line2, city)));
+  const ranked = rank(q, here);
+  if (ranked.some(r => r.exact && r.qNum)) return ranked;
+  // the asked house listed under a neighbouring town (a border street): offered, marked, and never opened by itself
+  const next = rank(q, all.filter(r => r.src === 'city' && inBoxes(r, box) && !sameTown(r.line2, city)))
+    .filter(r => r.exact && r.qNum).map(r => ({ ...r, nearby: true }));
+  return [...ranked.slice(0, 6 - Math.min(next.length, 2)), ...next.slice(0, 2)];
 }
 
 export async function suggestAddresses(q: string, signal?: AbortSignal): Promise<AddressResult[]> {

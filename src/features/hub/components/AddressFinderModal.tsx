@@ -204,7 +204,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     // the same address in two places (no city typed): the user chooses, the first is never opened for them
     const elsewhere = res.some(r => r.exact && (Math.abs(r.lat - res[0].lat) > 0.02 || Math.abs(r.lng - res[0].lng) > 0.02));
     // only the house that was asked for opens by itself; a near miss (maybe another street) is shown to be chosen
-    if (res[0].exact && !elsewhere) { open(res[0]); return; }
+    if (res[0].exact && !res[0].nearby && !elsewhere) { open(res[0]); return; }
     setSuggestions(res); setMessage('בחרו את הכתובת המתאימה');
   };
 
@@ -370,6 +370,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
                 <span className="min-w-0">
                   <span className="block font-bold text-gray-900 dark:text-emt-light truncate">{r.line1}</span>
                   {r.line2 && <span className="block text-xs text-gray-600 dark:text-emt-muted">{r.line2}</span>}
+                  {r.nearby && <span className="block text-xs font-semibold text-amber-800 dark:text-amber-300">יישוב סמוך לזה שהוקלד</span>}
                 </span>
               </button>
             ))}
