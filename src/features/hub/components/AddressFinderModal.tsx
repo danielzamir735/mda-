@@ -60,6 +60,8 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   const [suggestions, setSuggestions] = useState<AddressResult[]>([]);
   const [picked, setPicked] = useState<AddressResult | null>(null);
   const [shown, setShown] = useState<AddressResult | null>(null); // the address marked on the map now
+  const searchSeq = useRef(0); // grows whenever the box changes, so a late answer is dropped
+  const marked = useRef(false); // the map marks some address
   const [busy, setBusy] = useState(false);
   const [mapLoading, setMapLoading] = useState(true);
   const [message, setMessage] = useState('');
@@ -167,7 +169,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   // suggestions from the first letters typed
   const onType = (v: string) => {
-    setQuery(v); setPicked(null); setMessage('');
+    setQuery(v); setPicked(null); setMessage(''); setShown(null); searchSeq.current++;
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
     if (v.trim().length < 2) { setSuggestions([]); return; }
     sugTimer.current = setTimeout(async () => {
@@ -178,16 +180,17 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   const open = (r: AddressResult) => {
     inputRef.current?.blur();
-    clearTimeout(sugTimer.current); sugAbort.current?.abort();
+    clearTimeout(sugTimer.current); sugAbort.current?.abort(); searchSeq.current++;
     setSuggestions([]); setMessage('');
     setPicked(r); setShown(r); setQuery(label(r));
     trackInteraction('איתור כתובת מהיר · חיפוש', 'emergency_info');
     send(mapLink(MAP_URL, r));
+    marked.current = true;
   };
 
   const clear = () => {
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
-    setQuery(''); setPicked(null); setSuggestions([]); setMessage('');
+    setQuery(''); setPicked(null); setSuggestions([]); setMessage(''); setShown(null); searchSeq.current++;
     inputRef.current?.focus();
   };
 
@@ -196,16 +199,20 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     const q = query.trim();
     if (q.length < 2) { inputRef.current?.focus(); return; }
     if (picked) { open(picked); return; }
+    // what the map still marks is the previous address, until a new one is chosen
+    const onMap = marked.current ? '. המפה עדיין מציגה את הכתובת הקודמת' : '';
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
-    setBusy(true); setMessage('');
+    setBusy(true); setMessage(''); setShown(null);
+    const seq = ++searchSeq.current;
     const res = await lookupAddress(q);
     setBusy(false);
-    if (!res.length) { setSuggestions([]); setMessage('לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר'); return; }
+    if (seq !== searchSeq.current) return; // the box changed while searching: this answer is for other text
+    if (!res.length) { setSuggestions([]); setMessage(`לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר${onMap}`); return; }
     // the same address in two places (no city typed): the user chooses, the first is never opened for them
     const elsewhere = res.some(r => r.exact && (Math.abs(r.lat - res[0].lat) > 0.02 || Math.abs(r.lng - res[0].lng) > 0.02));
     // only the house that was asked for opens by itself; a near miss (maybe another street) is shown to be chosen
     if (res[0].exact && !res[0].nearby && !elsewhere) { open(res[0]); return; }
-    setSuggestions(res); setMessage('בחרו את הכתובת המתאימה');
+    setSuggestions(res); setMessage(`בחרו את הכתובת המתאימה${onMap}`);
   };
 
   const nav = shown ? navLinks(shown) : null;
