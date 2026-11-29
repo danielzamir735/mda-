@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence, useMotionValue, animate } from 'framer-motion';
-import { Heart, X, CheckCircle, HandHeart, Server, Zap, Lock, Copy, Check } from 'lucide-react';
+import { Heart, X, CheckCircle, HandHeart, Server, Zap, Lock } from 'lucide-react';
 import { trackInteraction } from '../utils/analytics';
+import { BIT_LINK } from '../utils/donationLinks';
 import { useTranslation, type TranslationKey } from '../i18n';
 
 interface Props { isOpen: boolean; onClose: () => void; }
@@ -12,14 +13,9 @@ const REASONS: { icon: typeof Server; title: TranslationKey; desc: TranslationKe
   { icon: Lock,   title: 'obSupFree',    desc: 'obSupFreeDesc' },
 ];
 
-const BIT_PHONE = '0549322310';
-
 export default function SupportModal({ isOpen, onClose }: Props) {
   const t = useTranslation();
   const [donationDone, setDonationDone] = useState(false);
-  const [bitCopied, setBitCopied] = useState(false);
-  const [showBitSheet, setShowBitSheet] = useState(false);
-  const [showCopyThankYou, setShowCopyThankYou] = useState(false);
   const count = useMotionValue(0);
   const [displayCount, setDisplayCount] = useState(0);
 
@@ -31,7 +27,7 @@ export default function SupportModal({ isOpen, onClose }: Props) {
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) { setDonationDone(false); setBitCopied(false); setShowBitSheet(false); setShowCopyThankYou(false); }
+    if (!isOpen) setDonationDone(false);
   }, [isOpen]);
 
   useEffect(() => {
@@ -161,15 +157,13 @@ export default function SupportModal({ isOpen, onClose }: Props) {
               />
               <ShinyButton
                 label={t('obSupBit')}
-                sublabel={`${BIT_PHONE.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3')}`}
                 gradient="from-violet-600 via-purple-600 to-indigo-700"
                 done={false}
                 icon={<span className="text-xl leading-none">₪</span>}
-                onClick={async () => {
+                onClick={() => {
                   if (navigator.vibrate) navigator.vibrate(50);
                   trackInteraction('תרומה ביט', 'support'); // i18n-ok: analytics event name
-                  setBitCopied(false);
-                  setShowBitSheet(true);
+                  window.open(BIT_LINK, '_blank');
                 }}
               />
               <p className="text-fg/50 text-xs text-center">
@@ -178,104 +172,6 @@ export default function SupportModal({ isOpen, onClose }: Props) {
             </motion.div>
 
           </div>
-
-          {/* Bit bottom sheet */}
-          <AnimatePresence>
-            {showBitSheet && (
-              <motion.div
-                initial={{ y: '100%' }}
-                animate={{ y: 0 }}
-                exit={{ y: '100%' }}
-                transition={{ type: 'spring', damping: 22, stiffness: 280 }}
-                className="absolute inset-x-0 bottom-0 z-20 rounded-t-3xl px-6 pt-6 pb-10 bg-surface border-t border-violet-400/40 shadow-2xl"
-                style={{ backgroundImage: 'linear-gradient(160deg, rgb(124 58 237 / 0.18) 0%, transparent 60%)' }}
-              >
-                {/* Handle */}
-                <div className="mx-auto mb-5 w-10 h-1 rounded-full bg-fg/20" />
-
-                <button
-                  onClick={() => setShowBitSheet(false)}
-                  className="absolute top-5 end-5 w-8 h-8 rounded-full bg-fg/10 flex items-center justify-center"
-                  aria-label={t('close')}
-                >
-                  <X size={16} className="text-fg/70" />
-                </button>
-
-                <h2 className="text-fg font-bold text-xl text-center mb-1">{t('obSupBitTitle')}</h2>
-                <p className="text-violet-700 dark:text-violet-300 text-sm text-center mb-4">
-                  {t('obSupBitTo')}
-                </p>
-
-                {/* Phone number block */}
-                <div
-                  className="rounded-2xl flex items-center justify-between px-5 py-4 mb-4"
-                  style={{ background: 'rgba(139,92,246,0.15)', border: '1px solid rgba(167,139,250,0.3)' }}
-                >
-                  <span className="text-fg font-black text-2xl tracking-widest shrink-0" dir="ltr">
-                    {BIT_PHONE.replace(/(\d{3})(\d{3})(\d{4})/, '$1-$2-$3')}
-                  </span>
-                  <button
-                    onClick={async () => {
-                      try { await navigator.clipboard.writeText(BIT_PHONE); } catch { /* ignore */ }
-                      setBitCopied(true);
-                      setTimeout(() => setBitCopied(false), 2500);
-                      if (navigator.vibrate) navigator.vibrate(40);
-                      setShowCopyThankYou(true);
-                      setTimeout(() => setShowCopyThankYou(false), 4500);
-                    }}
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold transition-colors border ${
-                      bitCopied
-                        ? 'bg-green-500/20 border-green-500/40 text-green-800 dark:text-green-300'
-                        : 'bg-violet-500/25 border-violet-400/40 text-violet-700 dark:text-violet-300'
-                    }`}
-                  >
-                    {bitCopied ? <Check size={15} /> : <Copy size={15} />}
-                    {bitCopied ? t('obSupCopied') : t('copy')}
-                  </button>
-                </div>
-
-                <button
-                  onClick={() => { window.location.href = 'bit://'; }}
-                  // theme-ok: white text on the violet gradient button
-                  className="w-full py-3.5 rounded-2xl text-white font-bold text-base text-center active:scale-95 transition-transform mb-4"
-                  style={{
-                    background: 'linear-gradient(135deg, #7c3aed 0%, #4c1d95 100%)',
-                    boxShadow: '0 4px 20px rgba(124,58,237,0.45)',
-                  }}
-                >
-                  {t('obSupOpenBit')}
-                </button>
-
-                <p className="text-fg/50 text-xs text-center leading-relaxed">
-                  {t('obSupEveryAmount')}
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Thank-you toast after copy */}
-          <AnimatePresence>
-            {showCopyThankYou && (
-              <motion.div
-                initial={{ opacity: 0, y: 24, scale: 0.95 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 16, scale: 0.96 }}
-                transition={{ type: 'spring', damping: 20, stiffness: 300 }}
-                className="absolute inset-x-4 bottom-28 z-30 rounded-2xl px-5 py-4 text-center"
-                style={{
-                  background: 'linear-gradient(135deg, rgba(34,197,94,0.18) 0%, rgba(16,185,129,0.12) 100%)',
-                  border: '1px solid rgba(34,197,94,0.35)',
-                  backdropFilter: 'blur(12px)',
-                }}
-              >
-                <p className="text-green-800 dark:text-green-300 font-semibold text-sm leading-relaxed">
-                  {t('obSupThank1')}<br />
-                  {t('obSupThank2')}<br />
-                  <span className="text-green-800 dark:text-green-400/80 font-normal text-xs">{t('obSupThank3')}</span>
-                </p>
-              </motion.div>
-            )}
-          </AnimatePresence>
         </motion.div>
       )}
     </AnimatePresence>

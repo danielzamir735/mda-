@@ -118,14 +118,6 @@ export default defineDict({
     obSupDonateSub: 'תרומה חד-פעמית דרך PayBox',
     obSupBit: 'תרומה דרך ביט',
     obSupFinePrint: 'כל תרומה, גם הקטנה ביותר, עוזרת לנו להמשיך לפתח ולשמור על האפליקציה חופשית לכולם.',
-    obSupBitTitle: 'העברה דרך ביט',
-    obSupBitTo: 'תרמו למספר הזה:',
-    obSupCopied: 'הועתק!',
-    obSupOpenBit: 'פתח ביט',
-    obSupEveryAmount: 'כל סכום עוזר מאוד ❤️',
-    obSupThank1: 'תודה רבה לך על התרומה 🙏',
-    obSupThank2: 'תזכור שכל סכום עוזר לנו להמשיך לפתח ולהציל חיים.',
-    obSupThank3: 'זה אומר לנו המון ❤️',
     obSupDone: 'תודה! אתה שותף ❤️',
 
     // Auth
@@ -279,14 +271,6 @@ export default defineDict({
     obSupDonateSub: 'One-time donation via PayBox',
     obSupBit: 'Donate via Bit',
     obSupFinePrint: 'Every donation, even the smallest, helps us keep developing and keep the app free for everyone.',
-    obSupBitTitle: 'Transfer via Bit',
-    obSupBitTo: 'Donate to this number:',
-    obSupCopied: 'Copied!',
-    obSupOpenBit: 'Open Bit',
-    obSupEveryAmount: 'Every amount helps a lot ❤️',
-    obSupThank1: 'Thank you so much for your donation 🙏',
-    obSupThank2: 'Remember, every amount helps us keep developing and saving lives.',
-    obSupThank3: 'It means a lot to us ❤️',
     obSupDone: "Thank you! You're a partner ❤️",
 
     // Auth
