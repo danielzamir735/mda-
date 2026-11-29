@@ -123,8 +123,17 @@ export default function HospitalLoadModal({ isOpen, onClose }: Props) {
     setReports(map);
   };
 
+  // Escape closes the report sheet
+  useEffect(() => {
+    if (!reportSheet) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setReportSheet(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reportSheet]);
+
   useEffect(() => {
     if (!isOpen) return;
+    setReportSheet(null); // a sheet left open when the screen was closed does not come back
     trackInteraction('עומסים בבתי חולים', 'emergency_info'); // i18n-ok: analytics label, kept stable
     const favs = loadFavorites();
     setFavorites(favs);
@@ -343,8 +352,10 @@ export default function HospitalLoadModal({ isOpen, onClose }: Props) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-[70] flex flex-col bg-page/90 backdrop-blur-md"
+            onClick={e => { if (e.target === e.currentTarget) setReportSheet(null); }}
           >
-            <div className="ios-safe-header shrink-0 flex justify-end px-4 py-3">
+            {/* above the content below, which is pulled up and would otherwise cover the X */}
+            <div className="ios-safe-header relative z-10 shrink-0 flex justify-end px-4 py-3">
               <button
                 onClick={() => setReportSheet(null)}
                 className="w-10 h-10 rounded-full bg-fg/10 flex items-center justify-center text-fg/80 active:scale-90 transition-all"
@@ -354,7 +365,10 @@ export default function HospitalLoadModal({ isOpen, onClose }: Props) {
               </button>
             </div>
 
-            <div className="flex-1 flex flex-col items-center justify-center gap-8 px-6 -mt-10">
+            <div
+              className="flex-1 flex flex-col items-center justify-center gap-8 px-6 -mt-10"
+              onClick={e => { if (e.target === e.currentTarget) setReportSheet(null); }}
+            >
               <div className="text-center">
                 <p className="text-fg-muted text-sm font-medium mb-1">
                   {t(DEPT_KEY[reportSheet.department])}
@@ -394,6 +408,14 @@ export default function HospitalLoadModal({ isOpen, onClose }: Props) {
                   </p>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => setReportSheet(null)}
+                className="w-full max-w-xs py-3.5 rounded-xl bg-surface-2 border border-line text-fg font-bold text-base active:scale-95 transition-transform"
+              >
+                {t('cancel')}
+              </button>
             </div>
           </motion.div>
         )}
