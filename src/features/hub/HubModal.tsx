@@ -1,4 +1,4 @@
-import { X, Calculator, BookOpen, Settings, Stethoscope, MessageSquare, MapPin, Pill, Building2, Share2, ClipboardList, Download, Languages, Skull, Accessibility, Wind, ScanSearch, Users, HeartPulse, ExternalLink, Brain, Trophy, Star, Rocket, Sparkles, Copy, Check, GripVertical, Pencil, GraduationCap, Bell, Gauge, Ambulance, HeartHandshake, MapPinned } from 'lucide-react';
+import { X, Calculator, BookOpen, Settings, Stethoscope, MessageSquare, MapPin, Pill, Building2, Share2, ClipboardList, Download, Languages, Skull, Accessibility, Wind, ScanSearch, Users, HeartPulse, ExternalLink, Brain, Trophy, Star, Rocket, Sparkles, Check, GripVertical, Pencil, GraduationCap, Bell, Gauge, Ambulance, HeartHandshake, MapPinned } from 'lucide-react';
 import { useState, useEffect, useRef, useCallback } from 'react';
 
 // Resets on every page load — prevents re-showing within the same tab session
@@ -9,6 +9,7 @@ import HapticButton from '../../components/HapticButton';
 import type { LucideIcon } from 'lucide-react';
 import { usePwaInstall } from '../pwa/PwaInstallContext';
 import { trackInteraction } from '../../utils/analytics';
+import { BIT_LINK } from '../../utils/donationLinks';
 import FlashcardTrainer from '../../components/FlashcardTrainer';
 import ConceptsModal from './components/ConceptsModal';
 import MedicalAbbreviationsModal from './components/MedicalAbbreviationsModal';
@@ -523,9 +524,6 @@ export default function HubModal({
   const [showConcepts, setShowConcepts] = useState(false);
   const [showMedicalTerms, setShowMedicalTerms] = useState(false);
   const [showPersonalCard, setShowPersonalCard] = useState(false);
-  const [campaignBitCopied, setCampaignBitCopied] = useState(false);
-  const [showBitSheet, setShowBitSheet] = useState(false);
-  const [showBitThankYou, setShowBitThankYou] = useState(false);
   const campaignScrollRef = useRef<HTMLDivElement>(null);
   const { openFullModal } = usePwaInstall();
   const t = useTranslation();
@@ -1335,11 +1333,11 @@ export default function HubModal({
               >
                 PayBox
               </a>
-              <button
-                onClick={() => {
-                  trackInteraction(TRACK.bit, 'support');
-                  setShowBitSheet(true);
-                }}
+              <a
+                href={BIT_LINK}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => trackInteraction(TRACK.bit, 'support')}
                 // theme-ok: white text on a coloured gradient button
                 className="flex-1 py-4 rounded-2xl text-white font-bold text-base text-center active:scale-95 transition-transform"
                 style={{
@@ -1348,7 +1346,7 @@ export default function HubModal({
                 }}
               >
                 {t('hubBit')}
-              </button>
+              </a>
             </div>
             <p className="text-center text-fg-muted text-xs mt-2">
               {t('hubCampaignFooter')}
@@ -1409,11 +1407,11 @@ export default function HubModal({
                   >
                     PayBox
                   </a>
-                  <button
-                    onClick={() => {
-                      trackInteraction(TRACK.personalBit, 'support');
-                      setShowBitSheet(true);
-                    }}
+                  <a
+                    href={BIT_LINK}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => trackInteraction(TRACK.personalBit, 'support')}
                     // theme-ok: white text on a coloured gradient button
                     className="flex-1 py-4 rounded-2xl text-white font-bold text-base text-center active:scale-95 transition-transform"
                     style={{
@@ -1422,115 +1420,9 @@ export default function HubModal({
                     }}
                   >
                     {t('hubBit')}
-                  </button>
+                  </a>
                 </div>
               </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Bit Sheet */}
-          <AnimatePresence>
-            {showBitSheet && (
-              <>
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  // theme-ok: backdrop dims the page in both modes
-                  className="absolute inset-0 z-30 bg-black/50"
-                  onClick={() => setShowBitSheet(false)}
-                />
-                <motion.div
-                  initial={{ y: '100%' }}
-                  animate={{ y: 0 }}
-                  exit={{ y: '100%' }}
-                  transition={{ type: 'spring', damping: 22, stiffness: 280 }}
-                  className="absolute inset-x-0 bottom-0 z-40 rounded-t-3xl px-6 pt-6 pb-10 bg-surface"
-                  style={{
-                    backgroundImage: 'linear-gradient(160deg, rgba(124,58,237,0.16) 0%, rgba(79,70,229,0.06) 50%, transparent 100%)',
-                    borderTop: '1px solid rgba(167,139,250,0.45)',
-                  }}
-                >
-                  <div className="mx-auto mb-5 w-10 h-1 rounded-full bg-fg/20" />
-                  <button
-                    onClick={() => setShowBitSheet(false)}
-                    className="absolute top-5 end-5 w-8 h-8 rounded-full bg-fg/10 flex items-center justify-center"
-                    aria-label={t('close')}
-                  >
-                    <X size={16} className="text-fg/70" />
-                  </button>
-
-                  <h2 className="text-fg font-bold text-xl text-center mb-1">{t('hubBitSheetTitle')}</h2>
-                  <p className="text-violet-700 dark:text-violet-300 text-sm text-center mb-4">
-                    {t('hubBitSheetSub')}
-                  </p>
-
-                  <div
-                    className="rounded-2xl flex items-center justify-between px-5 py-4 mb-4"
-                    style={{ background: 'rgba(139,92,246,0.15)', border: '1px solid rgba(167,139,250,0.3)' }}
-                  >
-                    <span className="text-fg font-black text-2xl tracking-widest shrink-0" dir="ltr">
-                      054-932-2310
-                    </span>
-                    <button
-                      onClick={async () => {
-                        try { await navigator.clipboard.writeText('0549322310'); } catch { /* ignore */ }
-                        setCampaignBitCopied(true);
-                        setTimeout(() => setCampaignBitCopied(false), 2500);
-                        setShowBitThankYou(true);
-                        setTimeout(() => setShowBitThankYou(false), 4500);
-                      }}
-                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold transition-colors border ${
-                        campaignBitCopied
-                          ? 'bg-green-500/20 border-green-500/40 text-green-800 dark:text-green-300'
-                          : 'bg-violet-500/25 border-violet-400/40 text-violet-700 dark:text-violet-200'
-                      }`}
-                    >
-                      {campaignBitCopied ? <Check size={15} /> : <Copy size={15} />}
-                      {campaignBitCopied ? t('hubBitCopied') : t('copy')}
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={() => { window.location.href = 'bit://'; }}
-                    // theme-ok: white text on a coloured gradient button
-                    className="w-full py-3.5 rounded-2xl text-white font-bold text-base text-center active:scale-95 transition-transform mb-4"
-                    style={{
-                      background: 'linear-gradient(135deg, #7c3aed 0%, #4c1d95 100%)',
-                      boxShadow: '0 4px 20px rgba(124,58,237,0.45)',
-                    }}
-                  >
-                    {t('hubOpenBit')}
-                  </button>
-
-                  <p className="text-fg/50 text-xs text-center leading-relaxed">
-                    {t('hubAnyAmount')}
-                  </p>
-
-                  {/* Thank-you toast after copy */}
-                  <AnimatePresence>
-                    {showBitThankYou && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 16, scale: 0.95 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                        transition={{ type: 'spring', damping: 20, stiffness: 300 }}
-                        className="mt-4 rounded-2xl px-5 py-4 text-center"
-                        style={{
-                          background: 'linear-gradient(135deg, rgba(34,197,94,0.18) 0%, rgba(16,185,129,0.12) 100%)',
-                          border: '1px solid rgba(34,197,94,0.35)',
-                        }}
-                      >
-                        <p className="text-green-800 dark:text-green-300 font-semibold text-sm leading-relaxed">
-                          {t('hubThanks1')}<br />
-                          {t('hubThanks2')}<br />
-                          <span className="text-green-800 dark:text-green-400/80 font-normal text-xs">{t('hubThanks3')}</span>
-                        </p>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </motion.div>
-              </>
             )}
           </AnimatePresence>
         </div>
