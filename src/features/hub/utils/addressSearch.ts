@@ -89,7 +89,7 @@ const near = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) 
 
 // the city the user typed counts three times as much as a matching street word; keep the typed house number.
 // The street must be the one typed, whole: "עזרא" ranks above "אבן עזרא", which only contains it.
-function rank(q: string, res: Raw[]): AddressResult[] {
+function rank(q: string, res: Raw[], limit = 6): AddressResult[] {
   const qt = toks(q).filter(t => !NOISE.has(t)), qNum = typedNum(qt);
   const last = qt[qt.length - 1] || '';
   const numAt = houseAt(qt);
@@ -122,7 +122,29 @@ function rank(q: string, res: Raw[]): AddressResult[] {
     .filter((r, i, all) => !(r.src === 'city' ? all.slice(0, i) : all)
       .some(c => c.src === 'city' && nn(c.housenumber) === nn(r.housenumber) && near(c, r)))
     .filter(r => { const k = r.line1 + '|' + r.line2; if (seen.has(k)) return false; seen.add(k); return true; })
-    .slice(0, 6);
+    .slice(0, limit);
+}
+
+export type Point = { lat: number; lng: number };
+const dist2 = (a: Point, b: Point) => (a.lat - b.lat) ** 2 + ((a.lng - b.lng) * 0.85) ** 2;
+
+// No city typed, and the house exists in several towns ("שמואל הנביא 17": Jerusalem, Ashdod, Ramla...).
+// Every such town gets a place in the list before anything else, so none is pushed off it: the address database
+// lists many towns but not Jerusalem, which only the open map knows. The town nearest the user comes first;
+// with no position, the towns the open map found (it ranks big cities first) come before the database's.
+function spread(ranked: AddressResult[], near?: Point): AddressResult[] {
+  // the same street as the best result, whole: "עזרא" in other towns, not "עזרא ונחמיה" or "אבן עזרא"
+  const best = ranked.find(r => r.exact && r.qNum), street = best && placeName(best.street);
+  const towns = new Map<string, AddressResult>();
+  for (const r of ranked) {
+    if (!street || !r.exact || !r.qNum || placeName(r.street) !== street || towns.has(placeName(r.line2))) continue;
+    towns.set(placeName(r.line2), r);
+  }
+  if (towns.size < 2) return ranked.slice(0, 6);
+  const each = [...towns.values()].sort(near
+    ? (a, b) => dist2(a, near) - dist2(b, near)
+    : (a, b) => (a.src === 'city' ? 1 : 0) - (b.src === 'city' ? 1 : 0));
+  return [...each, ...ranked.filter(r => !each.includes(r))].slice(0, 6);
 }
 
 // Tel Aviv-Yafo publishes every house-number sign with its street, so there the city's own list is searched directly.
@@ -287,14 +309,14 @@ function withoutPartialCity(q: string): string | null {
 }
 
 // every result gathered, only those in the typed city kept, then ranked
-async function search(q: string, maps: Promise<Raw[]>[], typing: boolean, signal?: AbortSignal): Promise<AddressResult[]> {
+async function search(q: string, maps: Promise<Raw[]>[], typing: boolean, signal?: AbortSignal, near?: Point): Promise<AddressResult[]> {
   const city = typedCity(q);
   const boxes = city.length ? cityBoxes(city, typing, signal) : Promise.resolve<Box[]>([]);
   const [box, tlv, data, found] = await Promise.all([
     boxes, tlvLookup(q, signal), dataLookup(q, boxes, signal), Promise.all(maps),
   ]);
   const all = [...tlv, ...data, ...found.flat()];
-  if (!city.length) return rank(q, all);
+  if (!city.length) return spread(rank(q, all, Infinity), near);
   // in the typed town: by name and area; a database result naming the town counts even outside the area known for it
   const here = all.filter(r => (box.length && inBoxes(r, box) && sameTown(r.line2, city))
     || ((!box.length || r.src === 'city') && namesTown(r.line2, city)));
@@ -306,15 +328,16 @@ async function search(q: string, maps: Promise<Raw[]>[], typing: boolean, signal
   return [...ranked.slice(0, 6 - Math.min(next.length, 2)), ...next.slice(0, 2)];
 }
 
-export async function suggestAddresses(q: string, signal?: AbortSignal): Promise<AddressResult[]> {
+// `near`: the user's position, when known, puts the nearest town first when no city was typed
+export async function suggestAddresses(q: string, signal?: AbortSignal, near?: Point): Promise<AddressResult[]> {
   q = abbr(q); // the searches do not know ת"א or י"ם
   const q2 = withoutPartialCity(q);
-  return search(q, [photon(q, signal).catch(() => []), ...(q2 ? [photon(q2, signal).catch(() => [])] : [])], true, signal);
+  return search(q, [photon(q, signal).catch(() => []), ...(q2 ? [photon(q2, signal).catch(() => [])] : [])], true, signal, near);
 }
 
-export async function lookupAddress(q: string): Promise<AddressResult[]> {
+export async function lookupAddress(q: string, near?: Point): Promise<AddressResult[]> {
   q = abbr(q);
-  return search(q, [nominatim(q).catch(() => []), photon(q).catch(() => [])], false);
+  return search(q, [nominatim(q).catch(() => []), photon(q).catch(() => [])], false, undefined, near);
 }
 
 // the map page opens straight on this result: no second search there

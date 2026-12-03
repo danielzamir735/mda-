@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { X, MapPinned, Search, Building2, Hash, Footprints, Navigation, Compass, MapPin, Loader2 } from 'lucide-react';
+import { X, MapPinned, Search, Building2, Hash, Footprints, Navigation, Compass, MapPin, Loader2, History } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useModalBackHandler } from '../../../hooks/useModalBackHandler';
 import HapticButton from '../../../components/HapticButton';
@@ -13,6 +13,18 @@ import { suggestAddresses, lookupAddress, mapLink, type AddressResult } from '..
 const MAP_URL = 'https://entrance-finder-ten.vercel.app/';
 const MAP_ORIGIN = new URL(MAP_URL).origin;
 const INTRO_KEY = 'address_finder_intro_seen_v1';
+// addresses opened before, newest first, kept only on this phone
+const HISTORY_KEY = 'address_finder_history_v1';
+const HISTORY_MAX = 15;
+function readHistory(): AddressResult[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    return Array.isArray(v) ? v.filter(r => r && typeof r.lat === 'number' && typeof r.lng === 'number' && r.line1) : [];
+  } catch { return []; }
+}
+function writeHistory(list: AddressResult[]) {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch { /* private mode or full */ }
+}
 
 const BENEFITS = [
   { icon: Building2,  title: 'הבניין עצמו מסומן באדום', desc: 'גם כשהוא בתוך מתחם או גוש בניינים, ולא רק נקודה על הרחוב.' },
@@ -70,6 +82,14 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   const sugTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sugAbort = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [history, setHistory] = useState<AddressResult[]>(readHistory);
+  const [focused, setFocused] = useState(false);
+  const remember = (r: AddressResult) => setHistory(h => {
+    const next = [r, ...h.filter(x => label(x) !== label(r))].slice(0, HISTORY_MAX);
+    writeHistory(next); return next;
+  });
+  const forget = (r: AddressResult) => setHistory(h => { const next = h.filter(x => x !== r); writeHistory(next); return next; });
+  const forgetAll = () => { setHistory([]); writeHistory([]); };
 
   // the map opens on the user's own location; addresses are sent to it later, without loading it again
   const send = (link: string) => {
@@ -176,6 +196,8 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     window.addEventListener('message', onMsg);
     return () => { clearTimeout(t); window.removeEventListener('message', onMsg); };
   }, []);
+  // the user's position, so that with no city typed the nearest town with this address comes first
+  const here = () => { const c = lastPos.current?.coords; return c ? { lat: c.latitude, lng: c.longitude } : undefined; };
   const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 
   // suggestions from the first letters typed
@@ -185,7 +207,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     if (v.trim().length < 2) { setSuggestions([]); return; }
     sugTimer.current = setTimeout(async () => {
       const ctrl = new AbortController(); sugAbort.current = ctrl;
-      try { const res = await suggestAddresses(v.trim(), ctrl.signal); if (!ctrl.signal.aborted) setSuggestions(res); } catch { /* aborted or offline */ }
+      try { const res = await suggestAddresses(v.trim(), ctrl.signal, here()); if (!ctrl.signal.aborted) setSuggestions(res); } catch { /* aborted or offline */ }
     }, 300);
   };
 
@@ -195,6 +217,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     setSuggestions([]); setMessage('');
     setPicked(r); setShown(r); setQuery(label(r));
     trackInteraction('איתור כתובת מהיר · חיפוש', 'emergency_info');
+    remember(r);
     send(mapLink(MAP_URL, r));
   };
 
@@ -212,7 +235,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
     setBusy(true); setMessage(''); setShown(null);
     const seq = ++searchSeq.current;
-    const res = await lookupAddress(q);
+    const res = await lookupAddress(q, here());
     setBusy(false);
     if (seq !== searchSeq.current) return; // the box changed while searching: this answer is for other text
     if (!res.length) { unmark(); setSuggestions([]); setMessage('לא מצאתי את הכתובת. בדקו את שם הרחוב והעיר'); return; }
@@ -255,6 +278,8 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
               ref={inputRef}
               value={query}
               onChange={e => onType(e.target.value)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
               type="text"
               inputMode="search"
               enterKeyHint="search"
@@ -369,6 +394,42 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+        {/* the addresses searched before: shown while the empty box is in focus, one tap goes back to it */}
+        {focused && !query.trim() && suggestions.length === 0 && history.length > 0 && (
+          <div className="absolute right-3 left-3 top-full mt-1 rounded-xl border border-gray-200 dark:border-emt-border bg-white dark:bg-emt-gray overflow-hidden shadow-xl max-h-[60vh] overflow-y-auto" aria-label="חיפושים אחרונים">
+            <div className="flex items-center justify-between px-4 pt-2.5 pb-1.5">
+              <span className="text-xs font-bold text-gray-600 dark:text-emt-muted">חיפושים אחרונים</span>
+              <button type="button" onPointerDown={e => e.preventDefault()} onClick={forgetAll} className="text-xs font-bold text-rose-700 dark:text-rose-400 px-1 py-0.5">
+                ניקוי
+              </button>
+            </div>
+            {history.map((r, i) => (
+              <div key={`${label(r)}|${i}`} className="flex items-center border-t border-gray-100 dark:border-emt-border">
+                <button
+                  type="button"
+                  onPointerDown={e => e.preventDefault()}
+                  onClick={() => open(r)}
+                  className="flex-1 min-w-0 flex items-center gap-3 px-4 py-2.5 text-right active:bg-rose-400/10"
+                >
+                  <History size={18} className="text-gray-500 dark:text-emt-muted shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block font-bold text-gray-900 dark:text-emt-light truncate">{label(r).split(', ')[0]}</span>
+                    {r.line2 && <span className="block text-xs text-gray-600 dark:text-emt-muted">{r.line2}</span>}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={e => e.preventDefault()}
+                  onClick={() => forget(r)}
+                  aria-label={`הסרת ${label(r)} מהחיפושים האחרונים`}
+                  className="shrink-0 w-11 h-11 flex items-center justify-center text-gray-400 dark:text-emt-muted active:bg-gray-100 dark:active:bg-white/10"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            ))}
           </div>
         )}
         {/* suggestions open over the map */}
