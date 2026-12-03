@@ -40,7 +40,10 @@ const numbersIn = (words: string[]) => words.filter(t => /^\d+$/.test(t)).join('
 const NOISE = new Set(['רחוב', 'רח', 'שדרות', 'שד']);
 // ת"א is one word (Tel Aviv), not the letters ת and א
 const abbr = (s: string) => String(s || '').replace(/(^|\s)ת["״']א(?=\s|,|$)/g, '$1תל אביב').replace(/(^|\s)י["״']ם(?=\s|,|$)/g, '$1ירושלים');
-const toks = (s: string) => abbr(s).replace(/[,.\-"'״׳]/g, ' ').split(/\s+/).filter(Boolean);
+// "א-רינה", "א-סוק": a lone letter joined by a hyphen to a word is part of that word (the Arabic article), so it
+// stays one word, never the house letter of the number before it ("1 א-רינה" is house 1 in א-רינה, not 1א)
+const article = (s: string) => s.replace(/(^|\s)([א-ת])-(?=[א-ת]{2})/g, '$1$2־');
+const toks = (s: string) => article(abbr(s)).replace(/[,.\-"'״׳]/g, ' ').split(/\s+/).filter(Boolean);
 
 type Raw = Omit<AddressResult, 'exact' | 'qNum'>;
 
@@ -158,8 +161,9 @@ function tlvParts(q: string): { words: string[]; num: string; letter: string } |
   const city = TLV_NAMES.find(n => ` ${flat} `.includes(` ${n} `)) || (/(^|\s)תל\s+אב?$/.test(flat) ? 'תל אב' : null);
   if (!city) return null;
   const qt = toks(flat.replace(city, ' ')).filter(t => !NOISE.has(t));
-  const n = typedNum(qt), m = n.match(/^(\d+)([א-ת]?)$/);
-  const words = qt.filter(t => !/\d/.test(t) && !(m && m[2] && t === m[2]));
+  const n = typedNum(qt), m = n.match(/^(\d+)([א-ת]?)$/), at = houseAt(qt);
+  // the street's words, its numbers included: some streets are only a number ("2229 1")
+  const words = qt.filter((t, k) => (!/\d/.test(t) || k < at) && !(m && m[2] && t === m[2]));
   return m && words.length ? { words, num: m[1], letter: m[2] } : null;
 }
 async function tlvLookup(q: string, signal?: AbortSignal): Promise<Raw[]> {
@@ -197,7 +201,7 @@ function typedCity(q: string): string[] {
 
 type Box = [number, number, number, number]; // south, west, north, east
 // "קריית" / "קרית", "תל-אביב" / "תל אביב–יפו"
-const placeName = (s: string) => toks(s.replace(/[–־]/g, ' ')).join(' ').replace(/יי/g, 'י').replace(/וו/g, 'ו');
+const placeName = (s: string) => toks(s.replace(/[–־-]/g, ' ')).join(' ').replace(/יי/g, 'י').replace(/וו/g, 'ו');
 const cityCache = new Map<string, Box[]>();
 // where the typed city (or one still being typed) lies; empty when it is not a known place
 async function cityBoxes(words: string[], typing: boolean, signal?: AbortSignal): Promise<Box[]> {
@@ -205,7 +209,7 @@ async function cityBoxes(words: string[], typing: boolean, signal?: AbortSignal)
   if (typed.length < 2) return [];
   const key = `${typing}|${typed}`, hit = cityCache.get(key); if (hit) return hit;
   try {
-    const r = await timedFetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(words.join(' '))}&limit=10&lang=default&bbox=${IL_BBOX}&osm_tag=place`, 2500, signal);
+    const r = await timedFetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(words.join(' ').replace(/־/g, '-'))}&limit=10&lang=default&bbox=${IL_BBOX}&osm_tag=place`, 2500, signal);
     if (!r.ok) return [];
     const found = ((await r.json()).features || []) as { geometry: { coordinates: number[] }; properties: { name?: string; osm_value?: string; extent?: number[] } }[];
     const places = found.filter(f => ['city', 'town', 'village', 'hamlet', 'municipality'].includes(f.properties.osm_value || ''))
@@ -266,8 +270,12 @@ async function dataLookup(q: string, boxes: Promise<Box[]>, signal?: AbortSignal
     .map(w => w.replace(/["'״׳%_]+/g, '%'));
   if (!m || !words.length) return [];
   const ask = async (src: Source, box?: Box, town?: string): Promise<Raw[]> => {
+    // the database writes some towns with the Arabic article ("א-רינה") and people often type them without it
+    // ("ריינה"), or the other way round: the town is matched either way
+    const bare = town ? town.replace(/^(אל|א)%/, '') : '';
+    const towns = town ? [...new Set([town, bare, `א-${bare}`, `אל-${bare}`])] : [];
     const where = [...words.map(x => `${src.street} LIKE '%${x}%'`), `${src.num}=${+m[1]}`,
-      ...(town && src.town ? [`${src.town} LIKE '${town}%'`] : [])].join(' AND ');
+      ...(towns.length && src.town ? [`(${towns.map(t => `${src.town} LIKE '${t}%'`).join(' OR ')})`] : [])].join(' AND ');
     const area = box ? `&geometry=${box[1]},${box[0]},${box[3]},${box[2]}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects` : '';
     const url = `${src.url}/query?f=json&where=${encodeURIComponent(where)}${area}&outSR=4326&returnGeometry=true&resultRecordCount=40&outFields=`
       + encodeURIComponent([src.street, src.num, src.letter, src.town].filter(Boolean).join(','));
