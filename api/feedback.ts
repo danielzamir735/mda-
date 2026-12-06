@@ -10,7 +10,24 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#039;');
 }
 
+// the address-finder map (its own site, also shown inside the app) sends its "how much did the map help?" answers here
+const MAP_ORIGINS = [
+  'https://entrance-finder-ten.vercel.app',
+  'https://entrance-finder-v2.vercel.app',
+  'http://localhost:4300',
+];
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  const origin = String(req.headers.origin || '');
+  if (MAP_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  res.setHeader('Vary', 'Origin');
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
@@ -52,7 +69,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         from: 'onboarding@resend.dev',
         to: feedbackEmail,
         subject: 'פידבק חדש מחובש+',
-        html: `<p>${safeMessage}</p>`,
+        // keep the message's lines, right to left
+        html: `<div dir="rtl" style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6">${safeMessage.replace(/\n/g, '<br>')}</div>`,
       }),
     });
 
