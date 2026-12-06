@@ -268,6 +268,8 @@ const normStreet = s => spell(s).replace(/^(רחוב|רח'|שדרות|שד'|דר
 // A number sign or building the city lists with no street name belongs to no street in particular. It counts only right
 // at the address (an unnamed "17" 400 m away once stood in for שמואל הנביא 17, which the city does not list)
 const NAMELESS_M = 35;
+const numBase = n => nn(n).replace(/[א-ת]$/, '');
+const ALT_NUM_M = 60; // a general-map number the city gives within this distance is the same address
 const named = s => !!String(s || '').trim();
 // street names compared word by word in any order: Tel Aviv writes "לבנון חיים" for "חיים לבנון"
 // the typed street inside a city's name for it: every typed word there, or every city word typed. A city may cut its
@@ -511,13 +513,19 @@ function render(){
   const tKey = target ? streetKey(target.street) : '';
   const tBase = target ? nn(target.num).replace(/[א-ת]$/, '') : '';
   const nums = [];
+  // the city's numbers by base number, to tell where the general map numbers a building differently
+  const cityByNum = new Map();
+  for (const l of store.labels.values()) if (l.city){ const k = numBase(l.num); if (!cityByNum.has(k)) cityByNum.set(k, []); cityByNum.get(k).push(l); }
   for (const l of store.labels.values()){
     if (redBlds.length && tBase && nn(l.num).replace(/[א-ת]$/, '') === tBase && redBlds.some(b => inPoly(l, b.pts) || wallDist(l, b.pts) < 12)) continue;
     if (hitLabel && l === hitLabel) continue;
-    if (!l.city && inCity(l)) continue; // the city's own signs stand there instead
+    // where the city's signs stand they replace the general map's numbers, unless the general map has a number the city
+    // does not give anywhere near (הנורית 104 is הנורית 32 to the city): both numbers stay, the other one in brackets
+    const alt = !l.city && inCity(l);
+    if (alt && (cityByNum.get(numBase(l.num)) || []).some(c => dist(c, l) < ALT_NUM_M)) continue;
     const onStreet = !tKey || !l.street || streetKey(l.street) === tKey;
     const onRed = redBlds.some(b => inPoly(l, b.pts)); // white on the red building, red everywhere else
-    nums.push({type:'Feature', properties:{num: l.num, k: onStreet ? 'y' : 'g', r: onRed}, geometry:{type:'Point', coordinates:[l.lng, l.lat]}});
+    nums.push({type:'Feature', properties:{num: alt ? `(${l.num})` : l.num, k: onStreet ? 'y' : 'g', r: onRed}, geometry:{type:'Point', coordinates:[l.lng, l.lat]}});
   }
   setData('nums', {type:'FeatureCollection', features: nums});
   setData('names', {type:'FeatureCollection', features: [...store.cityBlds.values()].filter(b => b.name).map(b => {
@@ -1094,7 +1102,10 @@ function showTarget(blds, num, notes){
   redBlds = blds;
   for (const b of blds){
     const c = centroid(b.pts);
-    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, floorsTxt(b)), anchor:'bottom'}).setLngLat([c.lng, c.lat]).addTo(map));
+    // the city lists this building under another number (the search found הנורית 104, the city calls it 32): both are shown
+    const cityNum = b.num != null && !/^0*$/.test(String(b.num).trim()) && num && numBase(b.num) !== numBase(num) ? String(b.num).trim() : '';
+    const info = [cityNum ? `בעירייה ${cityNum}` : '', floorsTxt(b)].filter(Boolean).join(' · ');
+    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, info), anchor:'bottom'}).setLngLat([c.lng, c.lat]).addTo(map));
     // entrances: the city's number signs on the building's wall, else OpenStreetMap's entrance points
     // OpenStreetMap's entrance points sit on the wall already. A city's number sign is often drawn in the middle of the
     // building, so it is moved to the wall: its own nearest wall when it is close to one, else the wall facing the street.
