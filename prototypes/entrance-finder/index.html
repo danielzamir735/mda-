@@ -125,6 +125,25 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline
 /* the map's sources, as one faint line of small print in the corner (no info button) */
 #credit{position:absolute;left:6px;bottom:2px;z-index:1;max-width:70%;font:9px/1.3 system-ui,sans-serif;color:rgba(0,0,0,.45);pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr}
 body.night #credit{color:rgba(255,255,255,.45)}
+/* feedback: a small card at the top, beside the side keys, that leaves the map and the address bar free */
+.fb{position:fixed;z-index:30;top:calc(env(safe-area-inset-top,0px) + 80px);left:max(72px,calc(env(safe-area-inset-left,0px) + 72px));right:max(12px,env(safe-area-inset-right,0px));
+  max-width:360px;margin-inline-start:auto;background:var(--solid);color:var(--fg);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:12px 14px 12px;
+  display:flex;flex-direction:column;gap:10px;animation:fb-in .25s ease-out}
+.embed .fb{top:calc(env(safe-area-inset-top,0px) + 12px)}
+@keyframes fb-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.fb{animation:none}}
+.fb .fb-h{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15.5px}
+.fb .fb-h span{flex:1}
+.fb .fb-x{width:32px;height:32px;margin:-6px -8px -6px 0;border:0;border-radius:50%;background:transparent;color:var(--muted);display:grid;place-items:center}
+.fb .fb-r{display:flex;gap:6px}
+.fb .fb-r button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:54px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--fg);font:700 12.5px/1.2 var(--font);padding:6px 2px}
+.fb .fb-r button b{font-size:21px;line-height:1.1}
+.fb .fb-r button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.fb textarea{width:100%;min-height:68px;resize:vertical;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--fg);font:500 15px/1.4 var(--font);padding:8px 10px}
+.fb textarea::placeholder{color:var(--muted)}
+.fb .fb-send{min-height:44px;border:0;border-radius:12px;background:var(--accent);color:#fff;font:800 15.5px/1 var(--font)}
+.fb .fb-send:disabled{opacity:.45}
+.fb .fb-done{font-weight:700;font-size:15px;text-align:center;padding:4px 0}
 </style>
 </head>
 <body>
@@ -199,6 +218,21 @@ body.night #credit{color:rgba(255,255,255,.45)}
 </section>
 
 <div class="toast" id="toast" role="status" hidden></div>
+
+<section class="fb" id="fb" role="dialog" aria-labelledby="fbTitle" hidden>
+  <div class="fb-h"><span id="fbTitle">כמה המפה עזרה לך?</span>
+    <button type="button" class="fb-x" id="fbClose" aria-label="סגירה">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="fb-r" id="fbRate">
+    <button type="button" data-r="good" aria-pressed="false"><b aria-hidden="true">👍</b>עזרה</button>
+    <button type="button" data-r="mid" aria-pressed="false"><b aria-hidden="true">🤏</b>חלקית</button>
+    <button type="button" data-r="bad" aria-pressed="false"><b aria-hidden="true">👎</b>לא עזרה</button>
+  </div>
+  <textarea id="fbText" maxlength="1000" rows="3" placeholder="רוצה להוסיף? מה עבד ומה לא עבד" aria-label="רוצה להוסיף? מה עבד ומה לא עבד" hidden></textarea>
+  <button type="button" class="fb-send" id="fbSend" disabled hidden>שלח</button>
+</section>
 
 <script>
 // start the map style and its tile index downloading now, in parallel with the map library below
@@ -1185,6 +1219,7 @@ async function goTo(t, fromUser){
   if (t.exact === false && t.street && t.num) t.line1 = `${t.street} ${t.num}`;
   target = t; redBlds = []; hitLabel = null; dest = {lat:t.lat, lng:t.lng};
   const seq = ++loadSeq;
+  fbArm(seq);
   clearTimeout(sugTimer); sugSeq++;
   $('suggest').hidden = true;
   $('q').value = t.line2 ? `${t.line1}, ${t.line2}` : t.line1;
@@ -1539,6 +1574,66 @@ $('searchForm').addEventListener('submit', async e => {
 });
 $('clearBtn').onclick = () => { $('q').value=''; $('clearBtn').hidden=true; $('suggest').hidden=true; $('q').focus(); };
 map.on('click', () => { $('suggest').hidden = true; });
+
+// ---------- feedback: "how much did the map help?" ----------
+// Asked once per opening of the map, a while after an address was found, so it never covers a search in progress.
+// Not asked again for a day after an answer was sent. Untouched, it goes away by itself. ?fb=1 asks after 3 seconds.
+const FB_URL = 'https://entrance-finder-ten.vercel.app/api/feedback';
+const FB_WAIT = qp.get('fb') === '1' ? 3000 : 20000, FB_IDLE = 40000, FB_QUIET = 24 * 3600e3;
+let fbTimer = null, fbIdle = null, fbAsked = false, fbRating = '', fbCtx = null, fbSeq = 0;
+function fbRecent(){ try { return Date.now() - Number(localStorage.getItem('efFbSent') || 0) < FB_QUIET; } catch(e){ return false; } }
+function fbArm(seq){
+  clearTimeout(fbTimer);
+  if (fbAsked || (fbRecent() && qp.get('fb') !== '1')) return;
+  fbTimer = setTimeout(() => { if (seq === loadSeq && target && !$('bar').hidden) fbOpen(); }, FB_WAIT);
+}
+// what the map shows for the address; kept from the address the card was opened on, so a later search does not mix in
+function fbSnap(){
+  if (fbSeq !== loadSeq) return;
+  const tag = document.querySelector('.tag');
+  fbCtx = {
+    address: $('q').value || (target && target.line1) || '',
+    shown: tag ? [...tag.children].map(c => c.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' · ') : '',
+    note: $('note').hidden ? '' : $('note').textContent,
+    building: redBlds.length > 0,
+    ll: target ? `${fx(target.lat)},${fx(target.lng)}` : '',
+  };
+}
+function fbOpen(){
+  fbAsked = true; fbRating = ''; fbSeq = loadSeq; fbSnap();
+  $('fbRate').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  $('fbText').value = ''; $('fbText').hidden = true; $('fbSend').hidden = true; $('fbSend').disabled = true;
+  $('fbSend').textContent = 'שלח'; $('fb').querySelector('.fb-done')?.remove();
+  $('fb').hidden = false; fbKeep();
+}
+function fbClose(){ clearTimeout(fbIdle); $('fb').hidden = true; }
+// left alone, the card goes; any touch on it keeps it open
+function fbKeep(){ clearTimeout(fbIdle); if (!fbRating) fbIdle = setTimeout(fbClose, FB_IDLE); }
+$('fbClose').onclick = fbClose;
+$('fbRate').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  fbRating = b.dataset.r; clearTimeout(fbIdle);
+  $('fbRate').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  $('fbText').placeholder = fbRating === 'good' ? 'רוצה להוסיף? מה עבד טוב' : 'רוצה להוסיף? מה לא עבד, ומה היית מצפה לראות';
+  $('fbText').hidden = false; $('fbSend').hidden = false; $('fbSend').disabled = false;
+};
+$('fbSend').onclick = async () => {
+  if (!fbRating) return;
+  fbSnap();
+  $('fbSend').disabled = true; $('fbSend').textContent = 'שולח…';
+  const body = {rating: fbRating, text: $('fbText').value.trim().slice(0, 1000), ...fbCtx,
+    embed: EMBED, night, page: location.origin + location.pathname};
+  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10000);
+  const ok = await fetch(FB_URL, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body), signal: ctrl.signal})
+    .then(r => r.ok).catch(() => false);
+  clearTimeout(tm);
+  if (!ok){ $('fbSend').disabled = false; $('fbSend').textContent = 'לא נשלח. לנסות שוב'; return; }
+  try { localStorage.setItem('efFbSent', String(Date.now())); } catch(e){}
+  $('fbRate').hidden = true; $('fbText').hidden = true; $('fbSend').hidden = true;
+  const d = document.createElement('div'); d.className = 'fb-done'; d.textContent = 'תודה! זה עוזר לנו לדייק את המפה';
+  $('fb').appendChild(d);
+  setTimeout(() => { fbClose(); $('fbRate').hidden = false; }, 2500);
+};
 
 // ---------- open from a link: ?ll=lat,lng&q=address ----------
 // (runs once the first style is in: the map's 'load' waits for every tile and image, which can take long)
