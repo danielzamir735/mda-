@@ -1578,7 +1578,8 @@ map.on('click', () => { $('suggest').hidden = true; });
 // ---------- feedback: "how much did the map help?" ----------
 // Asked once per opening of the map, a while after an address was found, so it never covers a search in progress.
 // Not asked again for a day after an answer was sent. Untouched, it goes away by itself. ?fb=1 asks after 3 seconds.
-const FB_URL = 'https://entrance-finder-ten.vercel.app/api/feedback';
+const FB_URL = 'https://entrance-finder-ten.vercel.app/api/feedback';   // the map's own copy of every answer
+const FB_MAIL_URL = 'https://hovesh-plus.vercel.app/api/feedback';     // the app's feedback service, which emails it
 const FB_WAIT = qp.get('fb') === '1' ? 3000 : 20000, FB_IDLE = 40000, FB_QUIET = 24 * 3600e3;
 let fbTimer = null, fbIdle = null, fbAsked = false, fbRating = '', fbCtx = null, fbSeq = 0;
 function fbRecent(){ try { return Date.now() - Number(localStorage.getItem('efFbSent') || 0) < FB_QUIET; } catch(e){ return false; } }
@@ -1623,10 +1624,28 @@ $('fbSend').onclick = async () => {
   $('fbSend').disabled = true; $('fbSend').textContent = 'שולח…';
   const body = {rating: fbRating, text: $('fbText').value.trim().slice(0, 1000), ...fbCtx,
     embed: EMBED, night, page: location.origin + location.pathname};
-  const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10000);
-  const ok = await fetch(FB_URL, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body), signal: ctrl.signal})
-    .then(r => r.ok).catch(() => false);
-  clearTimeout(tm);
+  // the mail goes through the app's own feedback service, in the same form as the app's feedback; a copy is kept by the map
+  const RATE_TXT = {good:'👍 עזרה', mid:'🤏 עזרה חלקית', bad:'👎 לא עזרה'};
+  const link = body.ll ? `https://entrance-finder-ten.vercel.app/?ll=${body.ll}&q=${encodeURIComponent(body.address)}` : '';
+  const message = [
+    'משוב על המפה (איתור כתובת מהיר)',
+    `דירוג: ${RATE_TXT[fbRating]}`,
+    body.text ? `הערה: ${body.text}` : 'הערה: אין',
+    '',
+    body.address ? `כתובת: ${body.address}` : null,
+    body.shown ? `מה המפה הראתה: ${body.shown}` : null,
+    body.note ? `הודעה במפה: ${body.note}` : null,
+    `בניין סומן באדום: ${body.building ? 'כן' : 'לא'}`,
+    `מאיפה: ${EMBED ? 'מתוך האפליקציה' : 'האתר של המפה'}`,
+    link ? `קישור: ${link}` : null,
+  ].filter(x => x !== null).join('\n').slice(0, 2000);
+  const post = (url, data) => {
+    const ctrl = new AbortController(); const tm = setTimeout(() => ctrl.abort(), 10000);
+    return fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(data), signal: ctrl.signal})
+      .then(r => r.ok).catch(() => false).finally(() => clearTimeout(tm));
+  };
+  const [mailed, kept] = await Promise.all([post(FB_MAIL_URL, {message}), post(FB_URL, body)]);
+  const ok = mailed || kept;
   if (!ok){ $('fbSend').disabled = false; $('fbSend').textContent = 'לא נשלח. לנסות שוב'; return; }
   try { localStorage.setItem('efFbSent', String(Date.now())); } catch(e){}
   $('fbRate').hidden = true; $('fbText').hidden = true; $('fbSend').hidden = true;
