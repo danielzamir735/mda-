@@ -164,6 +164,14 @@ body.night #credit{color:rgba(255,255,255,.45)}
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
     <span class="lbl">לילה</span>
   </button>
+  <button class="fab" id="meBtn" aria-label="חזרה למיקום הנוכחי שלי" title="המיקום שלי">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+    <span class="lbl">המיקום שלי</span>
+  </button>
+  <button class="fab" id="zoomInBtn" aria-label="להתקרב" title="התקרבות">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M8 11h6M11 8v6"/></svg>
+    <span class="lbl">קרב</span>
+  </button>
   <button class="fab" id="zoomOutBtn" aria-label="להתרחק ולראות את כל הסביבה" title="תצוגה רחבה">
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5M8 11h6"/></svg>
     <span class="lbl">הרחק</span>
@@ -785,7 +793,7 @@ const MORE_CITIES_2 = [
     numWhere: n => `HouseNum=${n}`, numFields:'FID,Street_He,HouseNum,HouseEntry',
     num: a => ({num: a.HouseNum == null ? '' : String(a.HouseNum), letter: (String(a.HouseEntry || '').match(/[א-ת]/) || [''])[0], street: a.Street_He}) },
   // Kiryat Yam: number and entrance letter in their own fields
-  { id:'ky', name:'עיריית קריית ים', box:[32.833, 35.05, 32.89, 35.098], polys: [toPts([[32.8867,35.0878],[32.88309,35.08976],[32.87877,35.09101],[32.87364,35.09032],[32.8738,35.09532],[32.86929,35.09471],[32.86931,35.09606],[32.85877,35.09487],[32.8605,35.09498],[32.85922,35.09155],[32.86016,35.08952],[32.84052,35.07549],[32.84268,35.07075],[32.84213,35.07035],[32.84233,35.0695],[32.83451,35.06463],[32.84254,35.05218],[32.84789,35.05627],[32.86328,35.06311],[32.86173,35.068],[32.87766,35.07412],[32.88764,35.07724],[32.8867,35.0878]])], noBlds: true, url:'https://services8.arcgis.com',
+  { id:'kym', name:'עיריית קריית ים', box:[32.833, 35.05, 32.89, 35.098], polys: [toPts([[32.8867,35.0878],[32.88309,35.08976],[32.87877,35.09101],[32.87364,35.09032],[32.8738,35.09532],[32.86929,35.09471],[32.86931,35.09606],[32.85877,35.09487],[32.8605,35.09498],[32.85922,35.09155],[32.86016,35.08952],[32.84052,35.07549],[32.84268,35.07075],[32.84213,35.07035],[32.84233,35.0695],[32.83451,35.06463],[32.84254,35.05218],[32.84789,35.05627],[32.86328,35.06311],[32.86173,35.068],[32.87766,35.07412],[32.88764,35.07724],[32.8867,35.0878]])], noBlds: true, url:'https://services8.arcgis.com',
     numUrl: AGOL('services8.arcgis.com', '0xryktpT5K9G0YMM', 'מפת_התמצאות_WFL1'), numLayer:7,
     numWhere: n => `HOUSE_NUM=${n}`, numFields:'OBJECTID,STR_NAME_H,HOUSE_NUM,ENTRY_LETR',
     num: a => ({num: a.HOUSE_NUM == null ? '' : String(a.HOUSE_NUM), letter: String(a.ENTRY_LETR || '').replace(/[^א-ת]/g, '').slice(0, 1), street: a.STR_NAME_H}) },
@@ -1318,6 +1326,7 @@ function onPos(pos){
   } else meMarker.setLngLat([me.lng, me.lat]);
   setData('acc', {type:'FeatureCollection', features:[{type:'Feature', properties:{}, geometry:{type:'Polygon', coordinates:[circle(me, me.acc, 32)]}}]});
   updateRoute(false);
+  if (toMe){ centerMe(); return; } // the location button was tapped before the first position came in
   if (first && !target) follow = true; // opened on the user: zoom in on the first position found
   if (!follow) return;
   // the first fix is often the rough network one; when the GPS one arrives, the map centres again on it
@@ -1415,6 +1424,19 @@ map.on('rotate', () => {
 $('locBtn').onclick = () => { askCompass(); follow = true; startWatch(); startHeading(); if (me || target) frame(true); else toast('מחפש את המיקום שלך…'); };
 $('northBtn').onclick = () => { stopHeading(); applied = null; map.easeTo({bearing:0, duration:400}); };
 $('zoomOutBtn').onclick = () => { follow = false; map.easeTo({zoom: map.getZoom() - 2, duration:400}); };
+$('zoomInBtn').onclick = () => { follow = false; map.easeTo({zoom: Math.min(map.getMaxZoom(), map.getZoom() + 1), duration:400}); };
+// back to where I am now: only me in the middle, not the building; the automatic framing stays off until the compass button
+let toMe = false;
+function centerMe(){
+  toMe = false; follow = false; auto = true;
+  map.easeTo({center: [me.lng, me.lat], zoom: Math.max(map.getZoom(), 17.5), duration: 600});
+  setTimeout(() => { auto = false; }, 800);
+}
+$('meBtn').onclick = () => {
+  if (me){ centerMe(); return; }
+  toMe = true; startWatch();
+  if (!externalPos && !navigator.geolocation) toast('הדפדפן לא נותן מיקום'); else toast('מחפש את המיקום שלך…');
+};
 const CUBE = '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>';
 const FLAT = '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/>';
 function tdButton(){
