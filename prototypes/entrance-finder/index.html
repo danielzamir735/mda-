@@ -260,7 +260,17 @@ function streetWall(pts){
   return best || nearestOnWall(target || c, pts);
 }
 function wallDist(p, pts){ let d = Infinity; for (let i=1; i<=pts.length; i++) d = Math.min(d, segDist(p, pts[i-1], pts[i % pts.length])); return d; }
-const normStreet = s => String(s||'').replace(/^(רחוב|רח'|שדרות|שד'|דרך)\s+/,'').replace(/["'״׳\-\s]/g,'').toLowerCase();
+// one spelling for names written several ways: Jerusalem writes an alley "חוש אל-אעוור סמ4" where the address says
+// "חוש אל-אעור סמטה 4", so "סמ" is the word סמטה and a doubled ו or י counts as one
+const spell = s => String(s || '').replace(/(^|[\s\-])סמ['׳]?\s*(?=\d)/g, '$1סמטה ').replace(/(^|[\s\-])סמ['׳]?(?=\s|$)/g, '$1סמטה')
+  .replace(/וו/g, 'ו').replace(/יי/g, 'י');
+const normStreet = s => spell(s).replace(/^(רחוב|רח'|שדרות|שד'|דרך)\s+/,'').replace(/["'״׳\-\s]/g,'').toLowerCase();
+// A number sign or building the city lists with no street name belongs to no street in particular. It counts only right
+// at the address (an unnamed "17" 400 m away once stood in for שמואל הנביא 17, which the city does not list)
+const NAMELESS_M = 35;
+const numBase = n => nn(n).replace(/[א-ת]$/, '');
+const ALT_NUM_M = 60; // a general-map number the city gives within this distance is the same address
+const named = s => !!String(s || '').trim();
 // street names compared word by word in any order: Tel Aviv writes "לבנון חיים" for "חיים לבנון"
 // the typed street inside a city's name for it: every typed word there, or every city word typed. A city may cut its
 // names short ("שדרות נהר הירד" for שדרות נהר הירדן), so a word counts when one is the start of the other
@@ -269,7 +279,7 @@ const streetHolds = (name, typedKey) => {
   const a = streetKey(name).split(' ').filter(Boolean), b = String(typedKey || '').split(' ').filter(Boolean);
   return !!a.length && !!b.length && (b.every(w => wordIn(w, a)) || a.every(x => wordIn(x, b)));
 };
-const streetKey = s => String(s || '').replace(/^(רחוב|רח'|שדרות|שד'|דרך)\s+/, '').replace(/["'״׳\-.]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
+const streetKey = s => spell(s).replace(/^(רחוב|רח'|שדרות|שד'|דרך)\s+/, '').replace(/["'״׳\-.]/g, ' ').split(/\s+/).filter(Boolean).sort().join(' ');
 const ring2 = pts => [...pts.map(p => [p.lng, p.lat]), [pts[0].lng, pts[0].lat]];
 
 // ---------- the map: drawn in the browser (MapLibre), so names stay upright when it turns, and it can tilt into 3D ----------
@@ -503,13 +513,19 @@ function render(){
   const tKey = target ? streetKey(target.street) : '';
   const tBase = target ? nn(target.num).replace(/[א-ת]$/, '') : '';
   const nums = [];
+  // the city's numbers by base number, to tell where the general map numbers a building differently
+  const cityByNum = new Map();
+  for (const l of store.labels.values()) if (l.city){ const k = numBase(l.num); if (!cityByNum.has(k)) cityByNum.set(k, []); cityByNum.get(k).push(l); }
   for (const l of store.labels.values()){
     if (redBlds.length && tBase && nn(l.num).replace(/[א-ת]$/, '') === tBase && redBlds.some(b => inPoly(l, b.pts) || wallDist(l, b.pts) < 12)) continue;
     if (hitLabel && l === hitLabel) continue;
-    if (!l.city && inCity(l)) continue; // the city's own signs stand there instead
+    // where the city's signs stand they replace the general map's numbers, unless the general map has a number the city
+    // does not give anywhere near (הנורית 104 is הנורית 32 to the city): both numbers stay, the other one in brackets
+    const alt = !l.city && inCity(l);
+    if (alt && (cityByNum.get(numBase(l.num)) || []).some(c => dist(c, l) < ALT_NUM_M)) continue;
     const onStreet = !tKey || !l.street || streetKey(l.street) === tKey;
     const onRed = redBlds.some(b => inPoly(l, b.pts)); // white on the red building, red everywhere else
-    nums.push({type:'Feature', properties:{num: l.num, k: onStreet ? 'y' : 'g', r: onRed}, geometry:{type:'Point', coordinates:[l.lng, l.lat]}});
+    nums.push({type:'Feature', properties:{num: alt ? `(${l.num})` : l.num, k: onStreet ? 'y' : 'g', r: onRed}, geometry:{type:'Point', coordinates:[l.lng, l.lat]}});
   }
   setData('nums', {type:'FeatureCollection', features: nums});
   setData('names', {type:'FeatureCollection', features: [...store.cityBlds.values()].filter(b => b.name).map(b => {
@@ -1008,19 +1024,21 @@ async function cityBuildings(city, t){
   if (city.noBlds) return null; // its numbers are matched to the general map's buildings in findBuilding
   const m = String(t.num).match(/^(\d+)([א-ת]?)$/); if (!m) return null;
   const base = m[1], letter = m[2], st = streetKey(t.street);
-  // when only the street is known (the pin is mid-street), the number may be further along it
-  const box = t.exact === false ? 0.008 : 0.004, reach = t.exact === false ? 900 : 400;
+  // when only the street is known (the pin is mid-street), the number may be further along it. When the app already found
+  // this very number, the city may refine it to the building beside it, never send it to another one far off
+  const box = t.exact === false ? 0.008 : 0.004, reach = t.exact === false ? 900 : 120;
   const numFeats = await cityNums(city, t, box, base);
   // the street's name as typed; the city often writes it surname first ("שינקין מנחם" for שינקין). The exact name wins,
   // and only when the city has no street by that exact name does a name holding all the typed words count
   // (so עזרא never falls to אבן עזרא, which has its own street)
   const words = n => streetKey(n).split(' ').filter(Boolean);
   const hasExact = (numFeats || []).some(f => streetKey(numOf(city, f).street) === st);
-  const same = name => !st || !name || streetKey(name) === st
-    || (!hasExact && streetHolds(name, st));
-  const signs = (numFeats || []).filter(f => f.geometry && numOf(city, f).num === base && same(numOf(city, f).street))
-    .map(f => ({p: fpt(f), letter: numOf(city, f).letter}))
-    .filter(s => dist(t, s.p) < reach);
+  const same = name => !st || (named(name) && (streetKey(name) === st || (!hasExact && streetHolds(name, st))));
+  // how well a name fits: the typed street (0), a name holding it (1), no name at all (2)
+  const fit = name => !named(name) ? 2 : !st || streetKey(name) === st ? 0 : 1;
+  const signs = (numFeats || []).filter(f => f.geometry && numOf(city, f).num === base)
+    .map(f => ({p: fpt(f), letter: numOf(city, f).letter, street: numOf(city, f).street}))
+    .filter(s => s.p && dist(t, s.p) < reach && (named(s.street) ? same(s.street) : dist(t, s.p) < NAMELESS_M));
   let cands = [];
   if (city.byNumber){
     const polys = await cityQuery(city, 'bld', t, box, city.bldWhere(base));
@@ -1059,6 +1077,9 @@ async function cityBuildings(city, t){
     const c = cands.find(c => inPoly(s.p, c.pts)) || cands.find(c => wallDist(s.p, c.pts) < 12);
     if (c){ c.letters.add(s.letter); c.signs.push(s); }
   }
+  // the building named for the typed street first, then one only a sign names, then the nearest
+  const fitOf = c => Math.min(named(c.street) ? fit(c.street) : 2, ...c.signs.map(s => fit(s.street)));
+  cands.sort((a, b) => fitOf(a) - fitOf(b) || dist(t, centroid(a.pts)) - dist(t, centroid(b.pts)));
   const matches = cands.filter(c => c.letters.has(letter));
   return {base, letter, cands, picked: matches.length === 1 ? matches[0] : null, city: city.name};
 }
@@ -1081,7 +1102,10 @@ function showTarget(blds, num, notes){
   redBlds = blds;
   for (const b of blds){
     const c = centroid(b.pts);
-    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, floorsTxt(b)), anchor:'bottom'}).setLngLat([c.lng, c.lat]).addTo(map));
+    // the city lists this building under another number (the search found הנורית 104, the city calls it 32): both are shown
+    const cityNum = b.num != null && !/^0*$/.test(String(b.num).trim()) && num && numBase(b.num) !== numBase(num) ? String(b.num).trim() : '';
+    const info = [cityNum ? `בעירייה ${cityNum}` : '', floorsTxt(b)].filter(Boolean).join(' · ');
+    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, info), anchor:'bottom'}).setLngLat([c.lng, c.lat]).addTo(map));
     // entrances: the city's number signs on the building's wall, else OpenStreetMap's entrance points
     // OpenStreetMap's entrance points sit on the wall already. A city's number sign is often drawn in the middle of the
     // building, so it is moved to the wall: its own nearest wall when it is close to one, else the wall facing the street.
@@ -1113,7 +1137,8 @@ function findBuilding(t){
   const num = nn(t.num), st = normStreet(t.street), cityHere = inCity(t);
   const tk = streetKey(t.street), words = s => streetKey(s).split(' ').filter(Boolean);
   // the city often writes a street surname first (וולפסון דוד for וולפסון): the whole name first, else one holding the typed words
-  const exactSt = l => !st || !l.street || normStreet(l.street) === st || streetKey(l.street) === tk;
+  // a number with no street name only right at the address (NAMELESS_M)
+  const exactSt = l => !st || (named(l.street) ? normStreet(l.street) === st || streetKey(l.street) === tk : dist(t, l) < NAMELESS_M);
   const partSt = l => streetHolds(l.street, tk);
   const B = inCityBlds(t) ? [...store.cityBlds.values()] : [...store.buildings.values()];
   const bldOf = l => cityHere
@@ -1181,7 +1206,10 @@ async function goTo(t, fromUser){
     updateRoute(true); frame(true);
   };
   if (jm && jm !== PENDING){ useCity(jm); return; }
-  if (jm === PENDING) jmP.then(m => { if (m && seq === loadSeq) useCity(m); });
+  // the city answered late: it may add floors and entrances to the building already shown, but it does not move the
+  // address to another building after the fact, so a slow city server never changes the answer from one phone to the next
+  const agrees = m => { const s = m.picked ? [m.picked] : m.cands; return !redBlds.length || (!!s.length && dist(centroid(s.flatMap(b => b.pts)), dest) < 40); };
+  if (jm === PENDING) jmP.then(m => { if (m && seq === loadSeq && agrees(m)) useCity(m); });
   if (city && city.noBlds && t.num){
     const sp = await citySign(city, t).catch(() => null);
     if (seq !== loadSeq) return;
