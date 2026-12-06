@@ -8,7 +8,7 @@ import { suggestAddresses, lookupAddress, mapLink, type AddressResult } from '..
 
 // "איתור כתובת מהיר" (beta): the map opens straight away on the user's own location, so they can see what is
 // around them. An address typed in the bar above it is marked on the same map (the building in red, every
-// house number, footpaths and stairs), and the small buttons hand it to Waze or Google Maps.
+// house number, footpaths and stairs); the map's own bar hands it to Waze or Google Maps.
 // The map itself is a separate page, embedded here.
 const MAP_URL = 'https://entrance-finder-ten.vercel.app/';
 const MAP_ORIGIN = new URL(MAP_URL).origin;
@@ -50,18 +50,6 @@ const label = (r: AddressResult) => {
   return r.line2 ? `${l1}, ${r.line2}` : l1;
 };
 
-// Waze and Google Maps: the exact point when the house itself was found, else the address as typed
-// (they know house numbers the open map lacks)
-function navLinks(r: AddressResult) {
-  const exact = r.exact && !!r.housenumber;
-  const q = encodeURIComponent(label(r));
-  const ll = `${r.lat.toFixed(6)},${r.lng.toFixed(6)}`;
-  return {
-    waze: exact ? `https://waze.com/ul?ll=${ll}&navigate=yes` : `https://waze.com/ul?q=${q}&navigate=yes`,
-    google: `https://www.google.com/maps/dir/?api=1&destination=${exact ? ll : q}`,
-  };
-}
-
 interface Props {
   isOpen: boolean;
   onClose: () => void;
@@ -71,7 +59,6 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState<AddressResult[]>([]);
   const [picked, setPicked] = useState<AddressResult | null>(null);
-  const [shown, setShown] = useState<AddressResult | null>(null); // the address marked on the map now
   const searchSeq = useRef(0); // grows whenever the box changes, so a late answer is dropped
   const [busy, setBusy] = useState(false);
   const [mapLoading, setMapLoading] = useState(true);
@@ -100,9 +87,8 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   useEffect(() => () => { clearTimeout(sugTimer.current); sugAbort.current?.abort(); }, []);
 
-  // a search that found nothing must not leave the previous address marked, or its navigation buttons active
+  // a search that found nothing must not leave the previous address marked on the map
   const unmark = () => {
-    setShown(null);
     pending.current = null;
     frameRef.current?.contentWindow?.postMessage({ type: 'ef-clear' }, MAP_ORIGIN);
   };
@@ -188,7 +174,13 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
   useEffect(() => {
     const t = setTimeout(() => setMapLoading(false), 15000); // never keep the loading screen forever
     const onMsg = (e: MessageEvent) => {
-      if (e.origin !== MAP_ORIGIN || e.data?.type !== 'entrance-finder-ready') return;
+      if (e.origin !== MAP_ORIGIN) return;
+      // Waze or Google Maps tapped in the map's bar: counted as before, when the buttons were here
+      if (e.data?.type === 'ef-nav') {
+        trackInteraction(e.data.app === 'waze' ? 'איתור כתובת מהיר · וויז' : 'איתור כתובת מהיר · גוגל מפות', 'emergency_info');
+        return;
+      }
+      if (e.data?.type !== 'entrance-finder-ready') return;
       mapReady.current = true; setMapLoading(false);
       if (pending.current) { const l = pending.current; pending.current = null; send(l); }
       if (lastPos.current) postPos(lastPos.current);
@@ -202,7 +194,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   // suggestions from the first letters typed
   const onType = (v: string) => {
-    setQuery(v); setPicked(null); setMessage(''); setShown(null); searchSeq.current++;
+    setQuery(v); setPicked(null); setMessage(''); searchSeq.current++;
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
     if (v.trim().length < 2) { setSuggestions([]); return; }
     sugTimer.current = setTimeout(async () => {
@@ -215,7 +207,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     inputRef.current?.blur();
     clearTimeout(sugTimer.current); sugAbort.current?.abort(); searchSeq.current++;
     setSuggestions([]); setMessage('');
-    setPicked(r); setShown(r); setQuery(label(r));
+    setPicked(r); setQuery(label(r));
     trackInteraction('איתור כתובת מהיר · חיפוש', 'emergency_info');
     remember(r);
     send(mapLink(MAP_URL, r));
@@ -223,7 +215,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
 
   const clear = () => {
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
-    setQuery(''); setPicked(null); setSuggestions([]); setMessage(''); setShown(null); searchSeq.current++;
+    setQuery(''); setPicked(null); setSuggestions([]); setMessage(''); searchSeq.current++;
     inputRef.current?.focus();
   };
 
@@ -233,7 +225,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     if (q.length < 2) { inputRef.current?.focus(); return; }
     if (picked) { open(picked); return; }
     clearTimeout(sugTimer.current); sugAbort.current?.abort();
-    setBusy(true); setMessage(''); setShown(null);
+    setBusy(true); setMessage('');
     const seq = ++searchSeq.current;
     const res = await lookupAddress(q, here());
     setBusy(false);
@@ -246,9 +238,6 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
     unmark(); // until one is chosen, no address is marked or navigated to
     setSuggestions(res); setMessage('בחרו את הכתובת המתאימה');
   };
-
-  const nav = shown ? navLinks(shown) : null;
-  const navBtn = 'shrink-0 w-12 flex flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold leading-none transition-opacity';
 
   return (
     <div className="fixed inset-0 z-[60] flex flex-col bg-gray-50 dark:bg-emt-dark" dir="rtl">
@@ -269,7 +258,7 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
         </HapticButton>
       </div>
 
-      {/* Search bar, with Waze and Google Maps for the address on the map */}
+      {/* Search bar (Waze and Google Maps are in the map's own bar, by the address) */}
       <form onSubmit={search} className="relative z-10 shrink-0 px-3 pb-2.5 border-b border-gray-200 dark:border-emt-border" role="search">
         <div className="flex items-stretch gap-1.5 h-12">
           <div className="relative flex-1 min-w-0">
@@ -315,31 +304,6 @@ export default function AddressFinderModal({ isOpen, onClose }: Props) {
           >
             {busy ? <Loader2 size={20} className="animate-spin" /> : <Search size={20} />}
           </HapticButton>
-          {/* navigation apps: active once an address is on the map */}
-          <a
-            href={nav?.waze}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-disabled={!nav}
-            aria-label="ניווט בוויז"
-            onClick={e => { if (!nav) { e.preventDefault(); setMessage('חפשו כתובת, ואז אפשר לנווט אליה'); } else trackInteraction('איתור כתובת מהיר · וויז', 'emergency_info'); }}
-            className={`${navBtn} bg-[#33ccff] text-[#06263a] ${nav ? '' : 'opacity-40'}`}
-          >
-            <Navigation size={17} strokeWidth={2.4} />
-            וויז
-          </a>
-          <a
-            href={nav?.google}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-disabled={!nav}
-            aria-label="ניווט בגוגל מפות"
-            onClick={e => { if (!nav) { e.preventDefault(); setMessage('חפשו כתובת, ואז אפשר לנווט אליה'); } else trackInteraction('איתור כתובת מהיר · גוגל מפות', 'emergency_info'); }}
-            className={`${navBtn} bg-white dark:bg-emt-gray border border-gray-200 dark:border-emt-border text-gray-800 dark:text-emt-light ${nav ? '' : 'opacity-40'}`}
-          >
-            <MapPin size={17} strokeWidth={2.4} className="text-[#ea4335]" />
-            גוגל
-          </a>
         </div>
         {message && <p className="text-sm font-semibold text-rose-700 dark:text-rose-400 px-1 pt-1.5">{message}</p>}
         {/* location allowed but only rough: "precise location" is off for the browser */}

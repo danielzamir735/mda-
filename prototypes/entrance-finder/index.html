@@ -90,18 +90,19 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline
 .bar .addr::before{content:"";width:10px;height:10px;border-radius:3px;background:var(--brand);flex:none;align-self:center;box-shadow:0 0 0 3px rgba(225,29,72,.18)}
 .bar .addr span{font-weight:500;color:var(--muted);font-size:14px}
 .note{font-size:13px;color:var(--brand);font-weight:700}
-/* when the open map has no building for the number: hand the exact address to Waze or Google Maps */
-.ext{display:flex;gap:8px}
-.ext a{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;border-radius:10px;font:700 14.5px/1 var(--font);text-decoration:none;color:#fff}
-.ext .waze{background:#0b7bd8}
-.ext .gmaps{background:var(--surface-2);color:var(--fg);border:1px solid var(--line)}
+/* navigation to the address in Waze or Google Maps, always at hand in the bar */
+.nav{display:flex;gap:6px;margin-inline-start:auto}
+.nav a{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 11px 0 9px;border-radius:11px;border:1px solid var(--line);background:var(--solid);color:var(--fg);
+  font:800 13.5px/1 var(--font);text-decoration:none;box-shadow:0 1px 2px rgba(16,24,40,.06)}
+.nav a:active{background:var(--surface-2)}
+.nav svg{flex:none}
 .far{font-size:13px;color:#3b82f6;font-weight:600}
 .mini{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:11.5px;color:var(--muted)}
 .mini span{display:inline-flex;align-items:center;gap:5px;background:var(--surface-2);border-radius:999px;padding:2px 9px}
 .lg-foot{width:18px;height:7px;border-radius:2px;background:#e2dccf;box-shadow:inset 0 0 0 1px #a59b89}
 .lg-steps{width:18px;height:8px;background:repeating-linear-gradient(90deg,#f1ede6 0 1px,#d7d1c6 1px 4px,#8f877a 4px 5px);box-shadow:inset 0 0 0 1px #7d7568}
 .lg-door{font-style:normal}
-.mini .acc{margin-inline-start:auto;background:transparent;padding:0}
+.mini .acc{background:transparent;padding:0}
 /* inside the app: the app asks for the address, so the map shows no search bar of its own */
 .embed .top{display:none}
 .embed .fabs{top:calc(env(safe-area-inset-top,0px) + 12px)}
@@ -204,16 +205,22 @@ body.night #credit{color:rgba(255,255,255,.45)}
 <section class="bar" id="bar" aria-live="polite" hidden>
   <div class="addr" id="addr"></div>
   <div class="note" id="note" hidden></div>
-  <div class="ext" id="ext" hidden>
-    <a class="waze" id="extWaze" target="_blank" rel="noopener">ניווט בוויז</a>
-    <a class="gmaps" id="extGmaps" target="_blank" rel="noopener">חיפוש בגוגל מפות</a>
-  </div>
   <div class="far" id="farNote" hidden></div>
   <div class="mini">
     <span><i class="lg-foot"></i>שביל</span>
     <span><i class="lg-steps"></i>מדרגות</span>
     <span><i class="lg-door">🚪</i>כניסה</span>
     <span class="acc" id="acc"></span>
+    <div class="nav" role="group" aria-label="ניווט לכתובת">
+      <a id="navWaze" href="https://waze.com/" target="_blank" rel="noopener" aria-label="ניווט לכתובת בוויז">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2c-4.6 0-8.3 3.3-8.3 7.6 0 1.6.5 2.7 1 3.6.4.7-.2 1.9-1.4 2.3 1 .9 2.6 1.3 4 1.1a9.5 9.5 0 0 0 4.7 1.2c4.6 0 8.3-3.4 8.3-7.6S16.6 3.2 12 3.2z" fill="#33ccff" stroke="#0b2a3a" stroke-width="1.3" stroke-linejoin="round"/><circle cx="9.4" cy="9.4" r="1.05" fill="#0b2a3a"/><circle cx="14.6" cy="9.4" r="1.05" fill="#0b2a3a"/><path d="M9.2 12.4c1.6 1.5 4 1.5 5.6 0" fill="none" stroke="#0b2a3a" stroke-width="1.3" stroke-linecap="round"/><circle cx="8.3" cy="19.8" r="1.7" fill="#0b2a3a"/><circle cx="15.5" cy="19.8" r="1.7" fill="#0b2a3a"/></svg>
+        וויז
+      </a>
+      <a id="navGoogle" href="https://www.google.com/maps" target="_blank" rel="noopener" aria-label="ניווט לכתובת בגוגל מפות">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><defs><clipPath id="gpin"><path d="M12 1.8a7.2 7.2 0 0 0-7.2 7.2c0 5.3 7.2 13.2 7.2 13.2s7.2-7.9 7.2-13.2A7.2 7.2 0 0 0 12 1.8z"/></clipPath></defs><g clip-path="url(#gpin)"><rect width="24" height="24" fill="#34a853"/><rect width="24" height="9" fill="#ea4335"/><path d="M0 9h12L0 21z" fill="#fbbc04"/><path d="M12 9h12v15z" fill="#4285f4"/></g><circle cx="12" cy="9" r="2.7" fill="#fff"/></svg>
+        גוגל
+      </a>
+    </div>
   </div>
 </section>
 
@@ -1321,12 +1328,25 @@ async function hereFix(t, seq){
 }
 function setNote(txt){ $('note').hidden = !txt; $('note').textContent = txt; }
 // Waze and Google know house numbers the open map lacks: the exact address is passed to them as typed
-function setExt(t){
-  $('ext').hidden = !t; if (!t) return;
-  const q = encodeURIComponent(t.line2 ? `${t.line1}, ${t.line2}` : t.line1);
-  $('extWaze').href = `https://waze.com/ul?q=${q}&navigate=yes`;
-  $('extGmaps').href = `https://www.google.com/maps/search/?api=1&query=${q}`;
+// Waze and Google Maps: to the point the map shows when it found the house (or its entrance), else to the address
+// as typed, since they know house numbers the open map lacks. The link is made at the tap, for the latest answer.
+let navByName = false;
+function setExt(t){ navByName = !!t; }
+function navLinks(){
+  if (!target) return null;
+  const q = encodeURIComponent(target.line2 ? `${target.line1}, ${target.line2}` : target.line1);
+  const p = !navByName && target.exact !== false && dest ? `${fx(dest.lat)},${fx(dest.lng)}` : '';
+  return {
+    waze: p ? `https://waze.com/ul?ll=${p}&navigate=yes` : `https://waze.com/ul?q=${q}&navigate=yes`,
+    google: `https://www.google.com/maps/dir/?api=1&destination=${p || q}`,
+  };
 }
+['navWaze', 'navGoogle'].forEach(id => $(id).addEventListener('click', () => {
+  const l = navLinks(); if (!l) return;
+  $(id).href = id === 'navWaze' ? l.waze : l.google;
+  // inside the app, the app counts which navigation was used
+  if (EMBED) try { window.parent.postMessage({type:'ef-nav', app: id === 'navWaze' ? 'waze' : 'google'}, '*'); } catch(e){}
+}));
 
 // as the map moves, the parts not loaded yet are fetched
 let areaBusy = false;
@@ -1576,16 +1596,16 @@ $('clearBtn').onclick = () => { $('q').value=''; $('clearBtn').hidden=true; $('s
 map.on('click', () => { $('suggest').hidden = true; });
 
 // ---------- feedback: "how much did the map help?" ----------
-// Asked once per opening of the map, a while after an address was found, so it never covers a search in progress.
-// Not asked again for a day after an answer was sent. Untouched, it goes away by itself. ?fb=1 asks after 3 seconds.
+// Asked for every address (the trial stage), 10 seconds after it is on screen, so it never covers a search in progress.
+// A card the user is still filling in is never replaced. Untouched, it goes away by itself. ?fb=1 asks after 3 seconds.
 const FB_URL = 'https://entrance-finder-ten.vercel.app/api/feedback';   // the map's own copy of every answer
 const FB_MAIL_URL = 'https://hovesh-plus.vercel.app/api/feedback';     // the app's feedback service, which emails it
-const FB_WAIT = qp.get('fb') === '1' ? 3000 : 20000, FB_IDLE = 40000, FB_QUIET = 24 * 3600e3;
-let fbTimer = null, fbIdle = null, fbAsked = false, fbRating = '', fbCtx = null, fbSeq = 0;
-function fbRecent(){ try { return Date.now() - Number(localStorage.getItem('efFbSent') || 0) < FB_QUIET; } catch(e){ return false; } }
+const FB_WAIT = qp.get('fb') === '1' ? 3000 : 10000, FB_IDLE = 40000;
+let fbTimer = null, fbIdle = null, fbRating = '', fbCtx = null, fbSeq = 0;
 function fbArm(seq){
   clearTimeout(fbTimer);
-  if (fbAsked || (fbRecent() && qp.get('fb') !== '1')) return;
+  if (!$('fb').hidden && fbRating) return;   // an answer is being written for the previous address
+  fbClose();
   fbTimer = setTimeout(() => { if (seq === loadSeq && target && !$('bar').hidden) fbOpen(); }, FB_WAIT);
 }
 // what the map shows for the address; kept from the address the card was opened on, so a later search does not mix in
@@ -1601,7 +1621,7 @@ function fbSnap(){
   };
 }
 function fbOpen(){
-  fbAsked = true; fbRating = ''; fbSeq = loadSeq; fbSnap();
+  fbRating = ''; fbSeq = loadSeq; fbSnap();
   $('fbRate').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false'));
   $('fbText').value = ''; $('fbText').hidden = true; $('fbSend').hidden = true; $('fbSend').disabled = true;
   $('fbSend').textContent = 'שלח'; $('fb').querySelector('.fb-done')?.remove();
