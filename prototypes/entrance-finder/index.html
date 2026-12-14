@@ -140,7 +140,7 @@ body.night #credit{color:rgba(255,255,255,.45)}
 .fb .fb-r button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:54px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--fg);font:700 12.5px/1.2 var(--font);padding:6px 2px}
 .fb .fb-r button b{font-size:21px;line-height:1.1}
 .fb .fb-r button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
-.fb textarea{width:100%;min-height:68px;resize:vertical;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--fg);font:500 15px/1.4 var(--font);padding:8px 10px}
+.fb textarea{width:100%;min-height:104px;resize:vertical;border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--fg);font:500 15px/1.4 var(--font);padding:8px 10px}
 .fb textarea::placeholder{color:var(--muted)}
 .fb .fb-send{min-height:44px;border:0;border-radius:12px;background:var(--accent);color:#fff;font:800 15.5px/1 var(--font)}
 .fb .fb-send:disabled{opacity:.45}
@@ -237,7 +237,7 @@ body.night #credit{color:rgba(255,255,255,.45)}
     <button type="button" data-r="mid" aria-pressed="false"><b aria-hidden="true">🤏</b>חלקית</button>
     <button type="button" data-r="bad" aria-pressed="false"><b aria-hidden="true">👎</b>לא עזרה</button>
   </div>
-  <textarea id="fbText" maxlength="1000" rows="3" placeholder="רוצה להוסיף? מה עבד ומה לא עבד" aria-label="רוצה להוסיף? מה עבד ומה לא עבד" hidden></textarea>
+  <textarea id="fbText" maxlength="1000" rows="4" placeholder="נשמח מאוד מאוד אם תוסיף כמה מילים: מה עזר ומה לא? או סתם פידבק על האפליקציה" aria-label="נשמח מאוד מאוד אם תוסיף כמה מילים: מה עזר ומה לא? או סתם פידבק על האפליקציה" hidden></textarea>
   <button type="button" class="fb-send" id="fbSend" disabled hidden>שלח</button>
 </section>
 
@@ -1670,7 +1670,10 @@ $('fbRate').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   fbRating = b.dataset.r; clearTimeout(fbIdle);
   $('fbRate').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
-  $('fbText').placeholder = fbRating === 'good' ? 'רוצה להוסיף? מה עבד טוב' : 'רוצה להוסיף? מה לא עבד, ומה היית מצפה לראות';
+  // a few words asked for in line with the choice, or any word about the app at all
+  const ask = {good: 'איך זה עזר?', mid: 'למה רק חלקית, ומה היה חסר?', bad: 'למה זה לא עזר, ואיך אפשר להשתפר?'}[fbRating] || 'מה עזר ומה לא?';
+  $('fbText').placeholder = `נשמח מאוד מאוד אם תוסיף כמה מילים: ${ask} או סתם פידבק על האפליקציה`;
+  $('fbText').setAttribute('aria-label', $('fbText').placeholder);
   $('fbText').hidden = false; $('fbSend').hidden = false; $('fbSend').disabled = false;
 };
 $('fbSend').onclick = async () => {
