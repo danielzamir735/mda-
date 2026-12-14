@@ -292,9 +292,10 @@ function nearestOnWall(p, pts){
   }
   return best;
 }
-// the spot on the building's wall that faces its street (the searched street first, else any street nearby)
-function streetWall(pts){
-  const c = centroid(pts), key = target ? streetKey(target.street) : '';
+// the spot on the building's wall that faces its street (the searched street first, else any street nearby). Given a
+// point, the spot facing the street beside that point: a sign inside a long building gets its own stretch of wall
+function streetWall(pts, from){
+  const c = from || centroid(pts), key = target ? streetKey(target.street) : '';
   const near = [...store.roads.values()].filter(r => r.pts.some(q => dist(q, c) < 150));
   const named = near.filter(r => key && streetKey(r.name) === key);
   const roads = named.length ? named : near;
@@ -302,7 +303,7 @@ function streetWall(pts){
   for (const r of roads) for (let i = 1; i < r.pts.length; i++){
     const a = r.pts[i-1], b = r.pts[i];
     for (const t of [0, .25, .5, .75, 1]){
-      const q = {lat: a.lat + (b.lat-a.lat)*t, lng: a.lng + (b.lng-a.lng)*t}, w = nearestOnWall(q, pts), d = dist(q, w);
+      const q = {lat: a.lat + (b.lat-a.lat)*t, lng: a.lng + (b.lng-a.lng)*t}, w = nearestOnWall(q, pts), d = dist(q, w) + (from ? dist(w, from) : 0);
       if (d < bd){ bd = d; best = w; }
     }
   }
@@ -1146,41 +1147,75 @@ function doorEl(label){
   return el;
 }
 const floorsTxt = b => [b.floors ? (+b.floors === 1 ? 'קומה אחת' : `${b.floors} קומות`) : '', b.apts ? (+b.apts === 1 ? 'דירה אחת' : `${b.apts} דירות`) : ''].filter(Boolean).join(' · ');
+// a building this long holds several entrances (אבא אבן 6-18 in Jerusalem is one block of 250 m): its middle is no address
+const LONG_M = 45;
 function showTarget(blds, num, notes){
   clearMarkers();
   redBlds = blds;
+  const base = nn(num).replace(/[א-ת]$/, ''), letter = (nn(num).match(/[א-ת]$/) || [''])[0];
+  let entry = null, long = false;
   for (const b of blds){
     const c = centroid(b.pts);
-    // the city lists this building under another number (the search found הנורית 104, the city calls it 32): both are shown
-    const cityNum = b.num != null && !/^0*$/.test(String(b.num).trim()) && num && numBase(b.num) !== numBase(num) ? String(b.num).trim() : '';
-    const info = [cityNum ? `בעירייה ${cityNum}` : '', floorsTxt(b)].filter(Boolean).join(' · ');
-    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, info), anchor:'bottom'}).setLngLat([c.lng, c.lat]).addTo(map));
-    // entrances: the city's number signs on the building's wall, else OpenStreetMap's entrance points
-    // OpenStreetMap's entrance points sit on the wall already. A city's number sign is often drawn in the middle of the
-    // building, so it is moved to the wall: its own nearest wall when it is close to one, else the wall facing the street.
-    const osmDoors = [...store.doors.values()].filter(d => (b.refs && b.refs.has(d.id)) || wallDist(d, b.pts) < 2).map(d => ({...d, label:''}));
-    const front = streetWall(b.pts);
-    const doors = osmDoors.length ? osmDoors
-      : (b.signs || []).map(s => ({...(wallDist(s.p, b.pts) < 4 && !inPoly(s.p, b.pts) ? nearestOnWall(s.p, b.pts) : front),
-          label: s.letter ? `${num.replace(/[א-ת]$/, '')}${s.letter}` : ''}));
+    // entrances: the city's number signs for this address, moved to the wall. OpenStreetMap's entrance points sit on the
+    // wall already. A city's sign is often drawn inside the building, so it goes to the wall facing the street beside it
+    const signDoors = (b.signs || []).map(s => {
+      const w = wallDist(s.p, b.pts) < 4 && !inPoly(s.p, b.pts) ? nearestOnWall(s.p, b.pts) : streetWall(b.pts, s.p);
+      return {lat: w.lat, lng: w.lng, letter: s.letter || '', label: ''};
+    });
     // two signs that land on the same spot become one door
+    for (let i = signDoors.length - 1; i > 0; i--) if (signDoors.slice(0, i).some(d => dist(d, signDoors[i]) < 3)) signDoors.splice(i, 1);
+    const osmAll = [...store.doors.values()].filter(d => (b.refs && b.refs.has(d.id)) || wallDist(d, b.pts) < 2).map(d => ({lat: d.lat, lng: d.lng, label:''}));
+    // the searched entrance: the one sign for this number (and letter) on the building
+    const mine = signDoors.filter(d => !letter || d.letter === letter);
+    const own = blds.length === 1 && mine.length === 1 ? mine[0] : null;
+    const isLong = !!own && Math.max(...b.pts.map(p => dist(p, own))) > LONG_M;
+    // an OpenStreetMap door right beside a sign is that same entrance, drawn where it really is
+    for (const d of signDoors){
+      const o = osmAll.filter(o => dist(o, d) < 12).sort((x, y) => dist(x, d) - dist(y, d))[0];
+      if (o){ d.lat = o.lat; d.lng = o.lng; o.used = true; }
+      if (d.letter || isLong) d.label = `${base}${d.letter}`;
+    }
+    // the city's signs say which door is the address. OpenStreetMap's other doors are kept on an ordinary building, but on
+    // a long one a door far along the block belongs to another entrance and would send the walker there
+    const others = osmAll.filter(o => !o.used && !(isLong && signDoors.every(d => dist(o, d) > 25)));
+    const doors = [...signDoors, ...others];
     for (let i = doors.length - 1; i > 0; i--) if (doors.slice(0, i).some(d => dist(d, doors[i]) < 3)) doors.splice(i, 1);
+    // the city lists this building under another number (the search found הנורית 104, the city calls it 32): both are shown.
+    // Not on a long block marked at its entrance: there that number is another entrance at the far end
+    const cityNum = !isLong && b.num != null && !/^0*$/.test(String(b.num).trim()) && num && numBase(b.num) !== numBase(num) ? String(b.num).trim() : '';
+    const info = [cityNum ? `בעירייה ${cityNum}` : '', floorsTxt(b)].filter(Boolean).join(' · ');
+    // the tag stands on the building, or on a long one above its entrance
+    const at = isLong ? own : c;
+    tagMarkers.push(new maplibregl.Marker({element: tagEl(num, info), anchor:'bottom', offset: isLong ? [0, -44] : [0, 0]}).setLngLat([at.lng, at.lat]).addTo(map));
     for (const d of doors) doorMarkers.push(new maplibregl.Marker({element: doorEl(d.label), anchor:'bottom'}).setLngLat([d.lng, d.lat]).addTo(map));
+    if (own){ entry = own; long = isLong; }
   }
-  dest = blds.length ? centroid(blds[0].pts) : dest;
+  // the way leads to the entrance when the city names it, else to the building
+  dest = entry ? {lat: entry.lat, lng: entry.lng} : blds.length ? centroid(blds[0].pts) : dest;
   setNote(notes || '');
   render();
+  return {entry, long};
 }
 function showCity(t, m){
   const shown = m.picked ? [m.picked] : m.cands, n = shown.length;
   const sure = m.picked || (n === 1 && !m.letter);
   const via = shown.length === 1 && shown[0].via ? shown[0] : null;
-  showTarget(shown, sure ? t.num : m.base,
+  const r = showTarget(shown, sure ? t.num : m.base,
     via ? `הכניסה ${t.num} שייכת לבניין ${via.name ? via.name + ', ' : ''}${via.street || ''} ${via.num || ''}`.replace(/\s+/g, ' ').trim()
     : m.picked ? ''
     : m.letter && n > 1 ? `${n} בניינים במספר ${m.base}. ${t.num} הוא אחד מהם, לוודא לפי השלט`
     : m.letter ? `${t.num} לא רשום. מסומן ${m.base}, לוודא לפי השלט`
     : n > 1 ? `${n} בניינים במספר ${m.base}, לוודא לפי השלט` : '');
+  // a long block with its entrance marked: the entrance is the answer, not the building's own number (אבא אבן 10 is
+  // "building 18" to the city, and 18 is also the entrance at the far end of the block)
+  if (r.long && (via || m.picked || sure)){
+    const b = shown[0], st = streetKey(t.street);
+    const nums = [...new Set([...store.labels.values()]
+      .filter(l => l.city && (inPoly(l, b.pts) || wallDist(l, b.pts) < 12) && (!st || !named(l.street) || streetKey(l.street) === st))
+      .map(l => parseInt(l.num, 10)).filter(Number.isFinite))].sort((a, b) => a - b);
+    const range = nums.length > 2 ? `, כניסות ${nums[0]}–${nums[nums.length - 1]}` : ' עם כמה כניסות';
+    setNote(`בניין ארוך${range}. כניסה ${t.num} מסומנת בירוק`);
+  }
 }
 function findBuilding(t){
   const num = nn(t.num), st = normStreet(t.street), cityHere = inCity(t);
@@ -1250,7 +1285,7 @@ async function goTo(t, fromUser){
     // found away from the pin (only the street was known): the target moves to the building, and its area loads too
     const c = redBlds.length ? centroid(redBlds.flatMap(b => b.pts)) : null;
     if (c && dist(c, t) > 60){
-      t.lat = c.lat; t.lng = c.lng; dest = {lat: c.lat, lng: c.lng}; // the red building and its tag replace the pin
+      t.lat = c.lat; t.lng = c.lng; // the red building and its tag replace the pin; dest stays at its entrance when known
       if (!store.centers.some(p => dist(p, c) < 60)) loadArea(c).then(() => { if (seq === loadSeq) render(); });
     }
     updateRoute(true); frame(true);
@@ -1258,7 +1293,7 @@ async function goTo(t, fromUser){
   if (jm && jm !== PENDING){ useCity(jm); return; }
   // the city answered late: it may add floors and entrances to the building already shown, but it does not move the
   // address to another building after the fact, so a slow city server never changes the answer from one phone to the next
-  const agrees = m => { const s = m.picked ? [m.picked] : m.cands; return !redBlds.length || (!!s.length && dist(centroid(s.flatMap(b => b.pts)), dest) < 40); };
+  const agrees = m => { const s = m.picked ? [m.picked] : m.cands; return !redBlds.length || (!!s.length && dist(centroid(s.flatMap(b => b.pts)), centroid(redBlds.flatMap(b => b.pts))) < 40); };
   if (jm === PENDING) jmP.then(m => { if (m && seq === loadSeq && agrees(m)) useCity(m); });
   if (city && city.noBlds && t.num){
     const sp = await citySign(city, t).catch(() => null);
