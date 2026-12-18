@@ -46,7 +46,13 @@ export default function SupportModal({ isOpen, onClose }: Props) {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.28 }}
           className="fixed inset-0 z-[60] h-[100dvh] flex flex-col bg-page"
-          style={{ background: 'radial-gradient(ellipse at top center, rgb(225 29 72 / 0.28) 0%, rgb(var(--page)) 65%)' }}
+          // The glow is semi-transparent, so it sits on a solid page colour:
+          // a `background` shorthand would reset the colour to transparent and
+          // let the home screen show through behind the top of the overlay.
+          style={{
+            backgroundColor: 'rgb(var(--page))',
+            backgroundImage: 'radial-gradient(ellipse at top center, rgb(225 29 72 / 0.28) 0%, rgb(var(--page)) 65%)',
+          }}
         >
           <style>{`
             @keyframes shineBtn {
