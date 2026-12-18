@@ -22,7 +22,7 @@ export default function SupportModal({ isOpen, onClose }: Props) {
   useEffect(() => {
     if (!isOpen) { count.set(0); setDisplayCount(0); return; }
     const unsubscribe = count.on('change', v => setDisplayCount(Math.round(v)));
-    const controls = animate(count, 15000, { duration: 2.5, ease: 'easeOut' });
+    const controls = animate(count, 35000, { duration: 2.5, ease: 'easeOut' });
     return () => { controls.stop(); unsubscribe(); };
   }, [isOpen]);
 
