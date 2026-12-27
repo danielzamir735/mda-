@@ -6,7 +6,8 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const ASSETS = import.meta.env.BASE_URL + 'protocol-runner/';
 const GAME = 'שעת הזהב', SHARE_URL = 'https://protocol-runner.vercel.app';
@@ -980,12 +981,12 @@ export function createProtocolRunner(root) {
     g.resolved = true; activeGate = null; dash = false; answered++; decTime += T - g.shownAt;
     if (opt && opt.ok) {
       streak++; const gain = 100 * Math.min(3, streak); score += gain; callLog.steps.push({ key: g.key, ok: true }); g.open = cur;
-      gfx.sparks(cur - 1, 2.2, opt.color, 140, 15); floater('+' + gain, '#22C55E'); flash = { c: [.13, .77, .37], a: .3 };
+      gfx.sparks(cur - 1, 2.2, opt.color, 140, 15); gfx.celebrate(cur - 1, opt.color); floater('+' + gain, '#22C55E'); flash = { c: [.13, .77, .37], a: .3 };
       beep(523, .09, 'triangle'); beep(659, .09, 'triangle', .07, .08); beep(784, .16, 'triangle', .07, .16);
       proceed(g.key, cur - 1, true);
     } else {
       streak = 0; hearts--; callLog.steps.push({ key: g.key, ok: false }); shake = 16; flash = { c: [.94, .14, .24], a: .8 };
-      gfx.sparks(cur - 1, 1.6, '#EF233C', 70, 11); beep(160, .25, 'sawtooth', .09); beep(110, .3, 'sawtooth', .08, .1);
+      gfx.sparks(cur - 1, 1.6, '#EF233C', 70, 11); gfx.crash(cur - 1); beep(160, .25, 'sawtooth', .09); beep(110, .3, 'sawtooth', .08, .1);
       hideCard(); state = 'explain'; pendingKey = g.key; pendingDir = g.opts.indexOf(right) - 1;
       $('sheetTitle').textContent = opt ? '✗ טעות' : '✗ לא בחרת נתיב';
       $('sheetChose').textContent = opt ? flatten(opt.label) : 'הנתיב החסום';
@@ -1322,37 +1323,50 @@ export function createProtocolRunner(root) {
     const hdr = (hex, k) => new THREE.Color(hex).multiplyScalar(lite ? Math.min(k, 1.1) : k);
 
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+    renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.06;   // שומר על צבעים רוויים, בלי האפרוריות של ACES
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = lite ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const U = { uTime: { value: 0 }, uD: { value: 0 } };   // זמן ומרחק, משותפים לכל ה־shaders
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     let pr = Math.min(devicePixelRatio || 1, lite ? 1.5 : 2);
 
     // שעת זהב בירושלים: השמש נמוכה מלפנים־משמאל, אובך חם באופק
     const scene = new THREE.Scene(), FOG = new THREE.Color(0xf3be8e), SUN = new THREE.Vector3(-.42, .3, -.86).normalize();
-    scene.fog = new THREE.FogExp2(FOG, .0072); scene.background = FOG;
+    scene.fog = new THREE.FogExp2(FOG, .0064); scene.background = FOG;
     const camera = new THREE.PerspectiveCamera(70, W / H, .3, 1600);
     camera.position.set(0, 4.5, 10.2);
 
     // ── פוסט־פרוססינג (רק ברמת האיכות המלאה) ──
     let composer = null, fxPass = null;
     if (!lite) {
-      composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 }));
+      composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 2 }));
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), .22, .5, 1.0));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), .3, .6, 1.0));
       fxPass = new ShaderPass({
-        uniforms: { tDiffuse: { value: null }, uBlur: { value: 0 } },
+        uniforms: { tDiffuse: { value: null }, uBlur: { value: 0 }, uSunPos: { value: new THREE.Vector3(.5, .8, 0) } },
         vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-        fragmentShader: `uniform sampler2D tDiffuse; uniform float uBlur; varying vec2 vUv;
+        fragmentShader: `uniform sampler2D tDiffuse; uniform float uBlur; uniform vec3 uSunPos; varying vec2 vUv;
+          float n12(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
           void main(){
-            vec2 c = vUv - vec2(.5, .44); float amt = uBlur * smoothstep(.08, .6, length(c * vec2(.75, 1.)));
-            vec3 col = vec3(0.); for (int i = 0; i < 8; i++) col += texture2D(tDiffuse, vUv - c * amt * (float(i) / 7.)).rgb;   // radial blur בזינוק
-            gl_FragColor = vec4(col / 8., 1.);
+            vec2 c = vUv - vec2(.5, .44); float r = length(c * vec2(.75, 1.)), amt = uBlur * smoothstep(.08, .6, r), j = n12(gl_FragCoord.xy);
+            vec3 col = vec3(0.);
+            if (amt > .001) {                                                                  // radial blur והפרדת צבעים בזינוק
+              for (int i = 0; i < 8; i++) { vec2 q = vUv - c * amt * (float(i) + j) / 8.; col += vec3(texture2D(tDiffuse, q + c * amt * .12).r, texture2D(tDiffuse, q).g, texture2D(tDiffuse, q - c * amt * .12).b); }
+              col /= 8.;
+            } else col = texture2D(tDiffuse, vUv).rgb;
+            if (uSunPos.z > .001) {                                                            // קרני שמש שנחסמות בבניינים ובעצים
+              vec2 st = (uSunPos.xy - vUv) / 12.; vec3 ray = vec3(0.); float w = 1.;
+              for (int i = 0; i < 12; i++) { vec3 q = texture2D(tDiffuse, clamp(vUv + st * (float(i) + j), 0., 1.)).rgb; ray += min(max(q - .92, 0.), vec3(1.2)) * w; w *= .9; }
+              col += ray / 12. * vec3(1., .74, .42) * uSunPos.z;
+            }
+            gl_FragColor = vec4(col, 1.);
           }` });
       composer.addPass(fxPass); composer.addPass(new OutputPass());
     }
     // vignette והבזק צבע נעשים ב־CSS — זול בהרבה ממעבר shader נוסף
     const vigEl = document.createElement('div'), flashEl = document.createElement('div');
     for (const el of [vigEl, flashEl]) { el.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:0'; canvas.after(el); }
-    vigEl.style.background = 'radial-gradient(ellipse at 50% 46%, transparent 40%, rgba(20,8,28,.82) 100%)';
+    vigEl.style.background = 'radial-gradient(ellipse at 50% 46%, transparent 45%, rgba(48,14,40,.72) 100%)';
 
     // ── טקסטורות פרוצדורליות ──
     function canvasTex(w, h, draw) {
@@ -1360,14 +1374,30 @@ export function createProtocolRunner(root) {
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
       t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); return t;
     }
-    const roadMap = canvasTex(256, 512, (c, w, h) => {      // 12 מ' רוחב × 16 מ' אורך
-      c.fillStyle = '#8b867f'; c.fillRect(0, 0, w, h);
-      for (let i = 0; i < 5000; i++) { c.fillStyle = Math.random() < .5 ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.12)'; c.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2); }
-      const mx = m => m / 12 * w;
-      c.fillStyle = '#f4f1e8'; for (const m of [1.2 + LANE, 1.2 + 2 * LANE]) for (const y of [0, 256]) c.fillRect(mx(m) - 1.5, y, 3, 100);
-      c.fillStyle = '#f2c94c'; c.fillRect(mx(1.2) - 1.5, 0, 3, h); c.fillRect(mx(10.8) - 1.5, 0, 3, h);
+    const grain = (c, w, h, n, a, b) => { for (let i = 0; i < n; i++) { c.fillStyle = Math.random() < .5 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${b})`; const q = 1 + Math.random() * 2; c.fillRect(Math.random() * w, Math.random() * h, q, q); } };
+    const mx = m => m / 12 * 512, trackX = [0, 1, 2].flatMap(l => [2.8 + l * LANE - .85, 2.8 + l * LANE + .85]);   // שני פסי הצמיגים בכל נתיב
+    const roadMap = canvasTex(512, 1024, (c, w, h) => {      // 12 מ' רוחב × 16 מ' אורך
+      c.fillStyle = '#706f70'; c.fillRect(0, 0, w, h); grain(c, w, h, 16000, .07, .13);
+      for (const m of trackX) { const g = c.createLinearGradient(mx(m - .5), 0, mx(m + .5), 0); g.addColorStop(0, 'rgba(38,34,44,0)'); g.addColorStop(.5, 'rgba(38,34,44,.3)'); g.addColorStop(1, 'rgba(38,34,44,0)'); c.fillStyle = g; c.fillRect(mx(m - .5), 0, mx(1), h); }
+      c.fillStyle = 'rgba(44,40,50,.4)'; c.fillRect(mx(7.9), 560, mx(1.7), 170); c.fillRect(mx(1.5), 130, mx(1.2), 120);              // טלאי אספלט
+      c.strokeStyle = 'rgba(24,20,28,.5)'; c.lineWidth = 1.5; for (const [x0, y0] of [[70, 340], [300, 60], [390, 850], [180, 700]]) { c.beginPath(); c.moveTo(x0, y0); let x = x0, y = y0; for (let k = 0; k < 9; k++) { x += (Math.random() - .5) * 26; y += 8 + Math.random() * 14; c.lineTo(x, y); } c.stroke(); }
+      c.fillStyle = '#4b4750'; c.beginPath(); c.ellipse(mx(6), 900, 17, 13, 0, 0, 7); c.fill(); c.strokeStyle = '#8b8791'; c.lineWidth = 2; c.stroke();      // מכסה ביוב
+      c.fillStyle = '#fbf6ea'; for (const m of [1.2 + LANE, 1.2 + 2 * LANE]) for (const y of [0, 512]) c.fillRect(mx(m) - 3, y, 6, 210);
+      c.fillStyle = '#ffc53d'; c.fillRect(mx(.75) - 3, 0, 6, h); c.fillRect(mx(11.25) - 3, 0, 6, h);
     });
+    // מפת חספוס: פסי הצמיגים חלקים יותר, ולכן השמש הנמוכה נמרחת עליהם כברק זהוב
+    const roadRough = canvasTex(256, 512, (c, w, h) => { c.fillStyle = '#c4c4c4'; c.fillRect(0, 0, w, h); grain(c, w, h, 5000, .16, .2);
+      for (const m of trackX) { const x = mx(m) / 2, g = c.createLinearGradient(x - 14, 0, x + 14, 0); g.addColorStop(0, 'rgba(110,110,110,0)'); g.addColorStop(.5, 'rgba(110,110,110,.75)'); g.addColorStop(1, 'rgba(110,110,110,0)'); c.fillStyle = g; c.fillRect(x - 14, 0, 28, h); } });
+    roadRough.colorSpace = THREE.NoColorSpace; roadRough.repeat.set(1, ROAD_LEN / 16);
     roadMap.repeat.set(1, ROAD_LEN / 16);
+    const asphaltTex = canvasTex(256, 256, (c, w, h) => { c.fillStyle = '#706f70'; c.fillRect(0, 0, w, h); grain(c, w, h, 4000, .07, .13); }); asphaltTex.repeat.set(20, 2);
+    const paveTex = canvasTex(256, 256, (c, w, h) => {       // אבני מדרכה משתלבות, 2.2 מ' × 2.2 מ'
+      c.fillStyle = '#a79c8e'; c.fillRect(0, 0, w, h);
+      for (let y = 0; y < 8; y++) for (let x = -1; x < 4; x++) { const k = 214 + Math.random() * 41 | 0; c.fillStyle = `rgb(${k},${k - 3},${k - 9})`; c.fillRect(x * 64 + (y % 2) * 32 + 1.5, y * 32 + 1.5, 61, 29); } });
+    paveTex.repeat.set(2, ROAD_LEN / 2.2);
+    const dirtTex = canvasTex(256, 256, (c, w, h) => { c.fillStyle = '#e9e6e0'; c.fillRect(0, 0, w, h); grain(c, w, h, 2600, .25, .12);
+      for (let i = 0; i < 26; i++) { const x = Math.random() * w, y = Math.random() * h, r = 14 + Math.random() * 34, g = c.createRadialGradient(x, y, 0, x, y, r); g.addColorStop(0, 'rgba(120,96,64,.2)'); g.addColorStop(1, 'rgba(120,96,64,0)'); c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2); } });
+    dirtTex.repeat.set(70, ROAD_LEN / 10);
     const glowTex = canvasTex(64, 64, (c, w) => { const g = c.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.25, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, w, w); });
     const shadowTex = canvasTex(64, 64, (c, w) => { const g = c.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2); g.addColorStop(0, 'rgba(20,10,30,.75)'); g.addColorStop(.55, 'rgba(20,10,30,.45)'); g.addColorStop(1, 'rgba(20,10,30,0)'); c.fillStyle = g; c.fillRect(0, 0, w, w); });
     const hazardTex = canvasTex(256, 64, (c, w, h) => { c.fillStyle = '#111'; c.fillRect(0, 0, w, h); c.fillStyle = '#facc15'; for (let x = -h; x < w + h; x += 48) { c.beginPath(); c.moveTo(x, h); c.lineTo(x + 24, h); c.lineTo(x + 24 + h, 0); c.lineTo(x + h, 0); c.fill(); } });
@@ -1385,14 +1415,20 @@ export function createProtocolRunner(root) {
     // ── שמיים, שמש וקו הרקיע של העיר העתיקה ──
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { uHor: { value: FOG }, uMid: { value: new THREE.Color(0xeda39a) }, uTop: { value: new THREE.Color(0x4a76b8) }, uSun: { value: SUN }, uSunCol: { value: new THREE.Color(1, .78, .46) } },
+      uniforms: { uHor: { value: FOG }, uMid: { value: new THREE.Color(0xeda39a) }, uTop: { value: new THREE.Color(0x4a76b8) }, uSun: { value: SUN }, uSunCol: { value: new THREE.Color(1, .74, .38) }, uTime: U.uTime },
       vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-      fragmentShader: `uniform vec3 uHor, uMid, uTop, uSun, uSunCol; varying vec3 vDir;
+      fragmentShader: `uniform vec3 uHor, uMid, uTop, uSun, uSunCol; uniform float uTime; varying vec3 vDir;
+        float h2(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+        float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h2(i), h2(i + vec2(1., 0.)), f.x), mix(h2(i + vec2(0., 1.)), h2(i + vec2(1., 1.)), f.x), f.y); }
+        float fbm(vec2 p){ float a = .5, r = 0.; for (int i = 0; i < 4; i++) { r += a * vn(p); p = p * 2.07 + 17.; a *= .5; } return r; }
         void main(){ vec3 d = normalize(vDir); float h = max(d.y, 0.);
           vec3 col = mix(uHor, uMid, smoothstep(0., .17, h)); col = mix(col, uTop, smoothstep(.12, .62, h));
-          float band = sin(d.y * 34. + sin(atan(d.x, -d.z) * 3.) * 1.6) * .5 + .5;                       // פסי ענן דקים
-          col += vec3(1., .62, .5) * .1 * smoothstep(.55, .95, band) * smoothstep(.06, .2, h) * (1. - smoothstep(.3, .5, h));
-          float s = max(dot(d, uSun), 0.); col += uSunCol * (pow(s, 420.) * 7. + pow(s, 26.) * .6 + pow(s, 4.) * .2);
+          float s = max(dot(d, uSun), 0.);
+          vec2 q = d.xz / (d.y + .16) * vec2(.75, 1.5) + uTime * .006;                                   // ענני נוצה מוארים מלמטה
+          float cl = fbm(q), dens = smoothstep(.46, .78, cl) * smoothstep(.03, .16, h), lit = clamp((cl - fbm(q + uSun.xz * .22)) * 3.4 + .5, 0., 1.);
+          vec3 cloud = mix(mix(uMid, uTop, .35) * .92, vec3(1.15, .8, .52) + uSunCol * pow(s, 6.) * .7, lit);
+          col = mix(col, cloud, dens * .82);
+          col += uSunCol * (pow(s, 900.) * 9. + pow(s, 60.) * .8 + pow(s, 9.) * .42 + pow(s, 2.5) * .16);
           gl_FragColor = vec4(col, 1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -1465,97 +1501,177 @@ export function createProtocolRunner(root) {
       haze(c, w, h); };
     SKY.eilat = (c, w, h) => { ridge(c, w, '#d59c86', 150, 26, .0046, 22, 12); ridge(c, w, '#b0614f', 190, 22, .0071, 26, 2); ridge(c, w, '#8f4a40', 226, 9, .011, 12, 7); haze(c, w, h); };   // הרי אילת האדומים
     const skyCache = {};
-    function skylineFor(kind) { if (!skyCache[kind]) { const t = canvasTex(2048, 320, SKY[kind]); t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; skyCache[kind] = t; } return skyCache[kind]; }
-    const skyline = new THREE.Mesh(new THREE.PlaneGeometry(2400, 375), new THREE.MeshBasicMaterial({ map: skylineFor('jlm'), alphaTest: .5, depthTest: false, depthWrite: false, fog: false }));
+    function skylineFor(kind) { if (!skyCache[kind]) { const t = canvasTex(2048, 320, (c, w, h) => { SKY[kind](c, w, h);
+        c.globalCompositeOperation = 'source-atop'; const f = '255,' + [FOG].map(x => { const q = x.clone().convertLinearToSRGB(); return `${q.g * 255 | 0},${q.b * 255 | 0}`; }), g = c.createLinearGradient(0, 80, 0, skyBase);   // אובך: ככל שיורדים לאופק, קו הרקיע נמס
+        g.addColorStop(0, `rgba(${f},.1)`); g.addColorStop(.6, `rgba(${f},.26)`); g.addColorStop(1, `rgba(${f},.85)`); c.fillStyle = g; c.fillRect(0, 0, w, h); }); t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.premultiplyAlpha = true; skyCache[kind] = t; } return skyCache[kind]; }
+    const skyline = new THREE.Mesh(new THREE.PlaneGeometry(2400, 375), new THREE.MeshBasicMaterial({ map: skylineFor('jlm'), transparent: true, premultipliedAlpha: true, depthWrite: false, fog: false }));
     skyline.frustumCulled = false; skyline.renderOrder = -9; scene.add(skyline);
     const sunGlow = new THREE.Mesh(new THREE.PlaneGeometry(520, 520), new THREE.MeshBasicMaterial({ map: glowTex, color: new THREE.Color(1, .72, .4), transparent: true, opacity: .55, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false }));
     sunGlow.frustumCulled = false; scene.add(sunGlow);
 
-    // ── תאורה: שמיים, שמש, והצ'קלקה האדומה — שלושה אורות בסך הכול ──
-    scene.add(new THREE.HemisphereLight(0xffe6cc, 0x8a705c, 1.05));
-    const sun = new THREE.DirectionalLight(0xffc98a, 2.3); sun.position.copy(SUN).multiplyScalar(50); scene.add(sun);
+    // ── תאורה: שמיים, שמש שמטילה צל, מילוי חם מאחור והצ'קלקה ──
+    scene.add(new THREE.HemisphereLight(0xd6def5, 0xb08c6e, 1.2));
+    // כיוון האור גבוה מעט מהשמש שרואים, כדי שהצללים ייפלו על הכביש כפסי אור ולא יכסו את כולו
+    const LIGHT = new THREE.Vector3(-.5, .74, -.5).normalize(), sun = new THREE.DirectionalLight(0xffb55e, 4.1), fill = new THREE.DirectionalLight(0xffd6b4, .95);
+    sun.target.position.set(0, 0, -30); sun.position.copy(sun.target.position).addScaledVector(LIGHT, 90); fill.position.set(.5, .55, 1);
+    sun.castShadow = true; sun.shadow.mapSize.set(lite ? 1024 : 2048, lite ? 1024 : 2048); sun.shadow.bias = -.0006; sun.shadow.normalBias = .06; sun.shadow.radius = 2.5;
+    Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 5, far: 190 }); scene.add(sun, sun.target, fill);
 
     // ── כביש, מדרכות וקרקע ──
     const lam = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
-    const zMid = ROAD_Z0 - ROAD_LEN / 2;
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF * 2, ROAD_LEN), lam(0xffffff, { map: roadMap }));
-    road.rotation.x = -Math.PI / 2; road.position.z = zMid; scene.add(road);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(700, ROAD_LEN), lam(0xb39a72)); ground.rotation.x = -Math.PI / 2; ground.position.set(0, -.03, zMid); scene.add(ground);
-    const stoneMat = lam(0xe2cb9c), walkMat = lam(0xd7c097);
-    for (const sd of [-1, 1]) { const walk = new THREE.Mesh(new THREE.BoxGeometry(4.4, .22, ROAD_LEN), walkMat); walk.position.set(sd * (ROAD_HALF + 2.2), .11, zMid); scene.add(walk); }
+    const shade = (m, cast = true, recv = true) => { m.castShadow = cast; m.receiveShadow = recv; return m; };
+    // אבן: נדבכים לפי מיקום בעולם, כך שגם חומות ומגדלים מקבלים מרקם בלי טקסטורה
+    function stonify(mat, k = 1) {
+      mat.onBeforeCompile = sh => { sh.uniforms.uD = U.uD;
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uD; varying vec3 vSP, vSN;').replace('#include <begin_vertex>', `#include <begin_vertex>
+          { vec4 q = vec4(position, 1.); vec3 n = normal;
+          #ifdef USE_INSTANCING
+            q = instanceMatrix * q; n = mat3(instanceMatrix) * n;
+          #endif
+            vSP = (modelMatrix * q).xyz; vSP.z -= uD; vSN = n; }`);
+        sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vSP, vSN; float sh2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }').replace('#include <map_fragment>', `
+          { vec3 n = abs(normalize(vSN)); vec2 q = n.y > .7 ? vSP.xz : vec2(n.x > n.z ? vSP.z : vSP.x, vSP.y); q /= vec2(1.1, .55) * ${k.toFixed(2)}; q.x += .5 * mod(floor(q.y), 2.);
+            vec2 w = fwidth(q), e = min(fract(q), 1. - fract(q)); float line = 1. - min(smoothstep(0., .035 + w.x, e.x), smoothstep(0., .06 + w.y, e.y)), far = clamp(1. - max(w.x, w.y) * 1.6, 0., 1.);
+            diffuseColor.rgb *= 1. + far * (.2 * (sh2(floor(q)) - .5) - .24 * line); diffuseColor.rgb *= .72 + .28 * smoothstep(0., 2.6, vSP.y); }`); };
+      return mat;
+    }
+    const zMid = ROAD_Z0 - ROAD_LEN / 2, strip = (w, mat, x, y) => { const m = shade(new THREE.Mesh(new THREE.PlaneGeometry(w, ROAD_LEN), mat), false); m.rotation.x = -Math.PI / 2; m.position.set(x, y, zMid); scene.add(m); return m; };
+    strip(ROAD_HALF * 2, new THREE.MeshStandardMaterial({ map: roadMap, roughnessMap: roadRough, roughness: .92, metalness: 0, envMapIntensity: .55 }), 0, 0);
+    const ground = strip(700, lam(0xb39a72, { map: dirtTex }), 0, -.03);
+    const stoneMat = stonify(lam(0xe2cb9c)), walkMat = lam(0xd7c097, { map: paveTex });
+    for (const sd of [-1, 1]) strip(4.4, walkMat, sd * (ROAD_HALF + 2.35), .22);
 
     const dummy = new THREE.Object3D(), boxG = new THREE.BoxGeometry(1, 1, 1), tmpC = new THREE.Color();
-    function inst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); scene.add(m); return m; }
-    function put(mesh, i, x, y, z, sx = 1, sy = 1, sz = 1) { dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.rotation.set(0, 0, 0); dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix); }
+    function inst(geo, mat, count) { const m = new THREE.InstancedMesh(geo, mat, count); m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); shade(m); scene.add(m); return m; }
+    function put(mesh, i, x, y, z, sx = 1, sy = 1, sz = 1, ry = 0, rx = 0, rz = 0) { dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.rotation.set(rx, ry, rz); dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix); }
     // קבוצת תיבות קבועה כ־InstancedMesh אחד: [x, y, z, sx, sy, sz, צבע?]
-    function boxes(mat, list) { const m = new THREE.InstancedMesh(boxG, mat, list.length); list.forEach((b, i) => { put(m, i, b[0], b[1], b[2], b[3], b[4], b[5]); if (list[0][6] !== undefined) m.setColorAt(i, tmpC.set(b[6] ?? 0xffffff)); }); m.frustumCulled = false; return m; }
+    function boxes(mat, list) { const m = new THREE.InstancedMesh(boxG, mat, list.length); list.forEach((b, i) => { put(m, i, b[0], b[1], b[2], b[3], b[4], b[5]); if (list[0][6] !== undefined) m.setColorAt(i, tmpC.set(b[6] ?? 0xffffff)); }); m.frustumCulled = false; return shade(m); }
+
+    // גאומטריה עם צבע לכל קודקוד: מאפשרת לאחד כמה חלקים לציור אחד. fn(v) מזיז את הקודקוד ומחזיר מקדם בהירות.
+    function tinted(geo, hex, fn) {
+      const g = geo.index ? geo.toNonIndexed() : geo; g.deleteAttribute('uv'); const p = g.attributes.position, col = new Float32Array(p.count * 3), v = new THREE.Vector3(); tmpC.set(hex);
+      for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); const k = fn ? fn(v) ?? 1 : 1; p.setXYZ(i, v.x, v.y, v.z); col.set([tmpC.r * k, tmpC.g * k, tmpC.b * k], i * 3); }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals(); return g;
+    }
+    const at = (g, x, y, z) => { g.translate(x, y, z); return g; };
+    const jit = (v, s) => hash(Math.round(v.x * 50) * 1.7 + Math.round(v.y * 50) * 5.3 + Math.round(v.z * 50) * 9.1 + s) - .5;   // רעש שזהה לקודקודים משותפים
+    const vcol = extra => new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, ...extra });
+    // עלווה שמתנועעת ברוח. amp עולה עם הגובה מעל base.
+    function leafy(amp, base, extra) { const m = vcol(extra); m.onBeforeCompile = sh => { sh.uniforms.uTime = U.uTime; sh.uniforms.uD = U.uD;
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uD;').replace('#include <begin_vertex>', `#include <begin_vertex>
+        { float ph = (instanceMatrix[3].z - uD) * .3998 + instanceMatrix[3].x, k = max(position.y - (${base.toFixed(2)}), 0.) * ${amp.toFixed(3)}; transformed.x += sin(uTime * 1.6 + ph) * k; transformed.z += cos(uTime * 1.2 + ph * 1.7) * k * .7; }`); }; return m; }
+
+    // אבני שפה צבועות לסירוגין: המטריצות קבועות, ורק הקבוצה כולה זזה
+    const curbs = new THREE.Group(); scene.add(curbs);
+    { const base = [], paint = []; for (const sd of [-1, 1]) { base.push([sd * 6.08, .12, -60, .3, .25, 190]); for (let i = 0; i < 75; i++) paint.push([sd * 6.08, .125, 28 - i * 2, .32, .262, 1]); }
+      curbs.add(boxes(lam(0xf3eee2), base)); curbs.userData.mat = lam(0xc8202e); curbs.add(boxes(curbs.userData.mat, paint)); }
 
     // עמודי תאורה וברושים לאורך המדרכה
-    const LAMP_S = 34, LAMP_N = 11, poleMat = lam(0x4a4640);
-    const lampPole = inst(new THREE.CylinderGeometry(.08, .12, 7.4, 6), poleMat, LAMP_N * 2), lampArm = inst(boxG, poleMat, LAMP_N * 2);
-    const TREE_S = 17, TREE_N = 22, trees = inst(new THREE.ConeGeometry(.78, 7, 7), lam(0x4d6340), TREE_N * 2);
+    const LAMP_S = 34, LAMP_N = 11, poleMat = lam(0x3d3a42);
+    const lampPole = inst(mergeGeometries([tinted(new THREE.CylinderGeometry(.07, .11, 7.4, 8), 0xffffff), at(tinted(new THREE.CylinderGeometry(.17, .22, .7, 8), 0xffffff), 0, -3.35, 0)]), poleMat, LAMP_N * 2), lampArm = inst(boxG, poleMat, LAMP_N * 2);
+    const lampBulb = inst(boxG, new THREE.MeshBasicMaterial({ color: hdr(0xffd58a, 1.9), toneMapped: false }), LAMP_N * 2); lampBulb.castShadow = false;
+    const TREE_S = 17, TREE_N = 22;
+    const cypress = () => { const parts = [tinted(at(new THREE.CylinderGeometry(.13, .17, .9, 6), 0, -3.1, 0), 0x6b4a33)];
+      const prof = []; for (let i = 0; i <= 11; i++) { const k = i / 11; prof.push(new THREE.Vector2(Math.max(.01, Math.sin(Math.PI * Math.pow(k, .62)) * .8 * (1 - k * .32)), -2.9 + k * 6.5)); }
+      parts.push(tinted(new THREE.LatheGeometry(prof, 10), 0x5b7f3e, v => { const n = jit(v, 1); v.x *= 1 + n * .42; v.z *= 1 + jit(v, 7) * .42; v.y += n * .3; return .62 + (v.y + 3) * .085 + n * .34; })); return mergeGeometries(parts); };
+    const trees = inst(cypress(), leafy(.022, -2.5), TREE_N * 2);
+    // שיחים פורחים (בוגנוויליה) וצמחייה נמוכה ליד הקירות
+    const BUSH_S = 12, BUSH_N = 13, blob = (x, y, z, r) => tinted(at(new THREE.IcosahedronGeometry(r, 1), x, y, z), 0xffffff, v => { const n = jit(v, 3); v.x += n * r * .5; v.y += jit(v, 5) * r * .4; v.z += n * r * .4; return .68 + Math.max(0, v.y) * .34 + n * .3; });
+    const bushes = inst(mergeGeometries([blob(0, .42, 0, .52), blob(.1, .32, .62, .4), blob(-.05, .36, -.6, .44), blob(0, .8, .1, .36)]), leafy(.05, .2), BUSH_N * 2);
+    const planters = inst(boxG, stoneMat, BUSH_N * 2);
 
-    // בנייני אבן ירושלמית — אבן, חלונות מקושתים ותאורת שקיעה מצוירים ב־shader
-    const bldMat = new THREE.ShaderMaterial({
-      fog: true, uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uSun: { value: SUN }, uStone: { value: new THREE.Color(.72, .57, .36) }, uStyle: { value: 0 } }]),
-      vertexShader: `#include <common>
-        #include <fog_pars_vertex>
-        attribute float aSeed; varying vec2 vWin; varying float vSeed; varying vec3 vN;
-        void main(){
-          vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
-          vWin = uv * vec2(abs(normal.x) > .5 ? sc.z : sc.x, sc.y); vSeed = aSeed; vN = normal;
-          vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.);
-          gl_Position = projectionMatrix * mvPosition;
-          #include <fog_vertex>
-        }`,
-      fragmentShader: `#include <common>
-        #include <fog_pars_fragment>
-        uniform vec3 uSun, uStone; uniform float uStyle; varying vec2 vWin; varying float vSeed; varying vec3 vN;
+    // בנייני אבן: חלונות שקועים באמת (parallax), נדבכים, חנויות ותאורה חמה — מצוירים מעל תאורת PBR שמקבלת צל והשתקפות
+    const bldMat = new THREE.MeshStandardMaterial({ roughness: .9, metalness: 0, envMapIntensity: .75 });
+    bldMat.uniforms = { uStone: { value: new THREE.Color(.72, .57, .36) }, uStyle: { value: 0 } };
+    bldMat.onBeforeCompile = sh => {
+      Object.assign(sh.uniforms, bldMat.uniforms);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aSeed; varying vec2 vWin, vSize; varying float vSeed; varying vec3 vFN, vWPos;').replace('#include <begin_vertex>', `#include <begin_vertex>
+        { vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz)); vSize = vec2(abs(normal.x) > .5 ? sc.z : sc.x, sc.y);
+          vWin = (uv - vec2(.5, 0.)) * vSize; vSeed = aSeed; vFN = normal; vWPos = (modelMatrix * instanceMatrix * vec4(position, 1.)).xyz; }`);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        uniform vec3 uStone; uniform float uStyle; varying vec2 vWin, vSize; varying float vSeed; varying vec3 vFN, vWPos;
         float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float box(vec2 p, vec2 b){ return step(abs(p.x), b.x) * step(abs(p.y), b.y); }
-        void main(){
-          // uStyle: 0 אבן ירושלמית · 1 טיח לבן (תל אביב, חיפה) · 2 בזלת (טבריה) · 3 בית מדברי · 4 מלון זכוכית (אילת)
-          vec3 wall = uStone * (.9 + .22 * fract(vSeed * 7.3));
-          if (uStyle < .5 || (uStyle > 1.5 && uStyle < 2.5)) wall *= 1. - .07 * step(.9, fract(vWin.y / .55)) - .05 * h21(floor(vWin / vec2(1.1, .55)));   // נדבכי אבן
-          vec3 light = vec3(1., .7, .4) * 1.75 * max(dot(vN, uSun), 0.) + vec3(.42, .43, .56) + vec3(.25, .16, .1) * max(vN.y, 0.);
-          vec3 col = wall * light;
-          if (abs(vN.y) < .5) {
-            vec2 cell = vec2(2.7, 3.2);
-            if (uStyle > 3.5) cell = vec2(2., 3.); else if (uStyle > .5 && uStyle < 1.5) cell = vec2(4.2, 3.2);
-            vec2 g = vWin / cell, id = floor(g), p = (fract(g) - vec2(.5, .58)) * cell;
-            float r = h21(id + vSeed * 17.), up = step(1., id.y), win = 0., trim = 0.;
-            if (uStyle < .5) win = box(p + vec2(0., .625), vec2(.5, .625)) + step(length(p), .5) * step(0., p.y);                 // חלון מקושת
-            else if (uStyle < 1.5) { win = box(p, vec2(1.75, .55)) * step(.1, fract(p.x / 1.1 + .5)); trim = box(p + vec2(0., .9), vec2(2.1, .1)); }   // חלונות סרט ומרפסת
-            else if (uStyle < 2.5) { win = box(p, vec2(.5, .8)); trim = box(p, vec2(.68, .98)) - win; }                              // מסגרת אבן בהירה
-            else if (uStyle < 3.5) win = box(p, vec2(.42, .42)) * step(.35, r);                                                       // חלונות קטנים ודלילים
-            else { win = box(p, vec2(.86, 1.15)); trim = box(p + vec2(0., .95), vec2(1., .08)); }                                      // קיר זכוכית ומעקה
-            win = min(win, 1.) * up; trim = clamp(trim, 0., 1.) * up;
-            vec3 glass = vec3(.07, .09, .13) + vec3(1., .62, .3) * .75 * step(.72, r) * max(dot(vN, uSun) + .25, 0.) + vec3(1., .8, .45) * .8 * step(.93, r);
-            if (uStyle > 3.5) glass += vec3(.1, .22, .34);
-            vec3 trimCol = col * .72; if (uStyle > 1.5 && uStyle < 2.5) trimCol = vec3(.92, .9, .84) * light;
-            col = mix(col, trimCol, trim);
-            col = mix(col, glass, win);
-            col *= 1. - .22 * step(vWin.y, 3.1) * step(.5, fract(vWin.x / 5.4 + vSeed));                                              // פתחי חנויות בקומת הקרקע
-          }
-          gl_FragColor = vec4(col, 1.);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-          #include <fog_fragment>
-        }` });
+        float aw;                                                                                    // רוחב פיקסל במטרים, להחלקת קצוות
+        float bx(vec2 p, vec2 b){ vec2 d = abs(p) - b; return 1. - smoothstep(-aw, aw, max(d.x, d.y)); }
+        // uStyle: 0 אבן ירושלמית · 1 טיח לבן (תל אביב, חיפה) · 2 בזלת (טבריה) · 3 בית מדברי · 4 מלון זכוכית (אילת)
+        float opening(vec2 p){
+          if (uStyle < .5) return max(bx(p + vec2(0., .4), vec2(.5, .85)), (1. - smoothstep(.5 - aw, .5 + aw, length(p - vec2(0., .45)))) * step(.4, p.y));
+          if (uStyle < 1.5) return bx(p, vec2(1.6, .68));
+          if (uStyle < 2.5) return bx(p, vec2(.5, .85));
+          if (uStyle < 3.5) return bx(p, vec2(.42, .5));
+          return bx(p, vec2(.88, 1.2)); }`).replace('#include <map_fragment>', `
+          float bRough = .92, bMetal = 0.; vec3 bEmis = vec3(0.), bN = vec3(0.);
+          vec3 wall = uStone * (.88 + .24 * fract(vSeed * 7.3)); aw = max(fwidth(vWin.x), fwidth(vWin.y)) * .7 + .004;
+          float farK = clamp(1.25 - aw * 7., 0., 1.);
+          if (abs(vFN.y) < .5) {
+            if (uStyle < .5 || (uStyle > 1.5 && uStyle < 2.5)) { vec2 q = vWin / vec2(1.05, .53); q.x += .5 * mod(floor(q.y), 2.) + 40.; vec2 e = min(fract(q), 1. - fract(q)) * vec2(1.05, .53);
+              float line = 1. - smoothstep(.0, .03 + aw, min(e.x, e.y)); wall *= 1. + farK * (.24 * (h21(floor(q) + vSeed) - .5) - .26 * line); }
+            else wall *= 1. - .1 * farK * h21(floor(vWin * 7.)) ;
+            vec2 cell = uStyle > 3.5 ? vec2(2., 3.2) : uStyle > .5 && uStyle < 1.5 ? vec2(4.2, 3.2) : vec2(2.7, 3.2);
+            float n = floor(vSize.x / cell.x - .2); vec2 g = vec2(vWin.x / cell.x + n * .5, vWin.y / cell.y), id = floor(g), p = (fract(g) - vec2(.5, .56)) * cell;
+            float ok = step(0., id.x) * step(id.x, n - 1.) * step(1., id.y) * step((id.y + 1.) * 3.2, vSize.y + .1), r = h21(id + vSeed * 17.);
+            if (uStyle > 2.5 && uStyle < 3.5) ok *= step(.35, r);
+            vec3 T = cross(vec3(0., 1., 0.), vFN), V = normalize(vWPos - cameraPosition); vec2 ray = vec2(dot(V, T), V.y) / max(-dot(V, vFN), .06);
+            bool shop = false;
+            if (vWin.y < 3.1 && vSeed >= 0. && uStyle < 2.5) {                                          // חנויות בקומת הקרקע, מיושרות עם הסוככים
+              float sx = vWin.x > 0. ? 1. : -1.; p = vec2(vWin.x - sx * 3.6, vWin.y - 1.35); id = vec2(sx, 0.); r = h21(id + vSeed * 3.1); shop = true; ok = 1.; }
+            #define OPEN(q) (shop ? bx(q, vec2(2.1, 1.3)) : opening(q))
+            float o = OPEN(p) * ok;
+            // מסגרת אבן ואדן בולטים סביב הפתח
+            if (!shop && uStyle < 3.5) { float fr = clamp(OPEN(p * vec2(.76, .85)) * ok - o, 0., 1.); wall = mix(wall, uStyle > 1.5 && uStyle < 2.5 ? vec3(.86, .82, .74) : wall * 1.17, fr); wall *= 1. - .45 * bx(p + vec2(0., 1.42), vec2(.78, .07)) * ok; }
+            // תריסים צבועים
+            if (!shop && (uStyle < .5 || (uStyle > 1.5 && uStyle < 2.5)) && r > .5) { float shut = bx(vec2(abs(p.x) - .8, p.y + .15), vec2(.24, .95)) * ok; vec3 sc = fract(r * 9.) > .5 ? vec3(.12, .36, .4) : vec3(.2, .38, .22); wall = mix(wall, sc * (.8 + .3 * step(.5, fract(p.y * 6.))), shut); o *= 1. - shut; }
+            wall *= .6 + .4 * smoothstep(0., 2.8, vWin.y); wall *= 1. - .32 * smoothstep(1.3, 0., vSize.y - vWin.y);        // הצללת מגע לקרקע ולכרכוב
+            vec3 col = wall;
+            if (o > .01) {
+              vec2 q = p + ray * (shop ? .5 : .32); float inn = OPEN(q); vec3 gl, side = wall * .62; float fr;
+              if (shop) { fr = max(1. - smoothstep(.04, .04 + aw, abs(abs(q.x) - .7)), 1. - smoothstep(.05, .05 + aw, abs(q.y - .75)));
+                bool closed = r < .3; vec2 b = p + ray * 2.4; float item = h21(floor(b * vec2(1.7, 2.1)) + r);
+                gl = closed ? vec3(.34, .37, .4) * (.7 + .3 * step(.4, fract(q.y * 5.))) : vec3(.12, .09, .07);
+                if (!closed) bEmis = vec3(1., .66, .32) * (.32 + .75 * item) * (1. - fr) * inn * smoothstep(-2.2, .6, b.y); bRough = closed ? .6 : .2;
+              } else {
+                fr = uStyle > 3.5 ? 1. - smoothstep(.03, .03 + aw, abs(q.x)) : max(1. - smoothstep(.035, .035 + aw, abs(uStyle > .5 && uStyle < 1.5 ? abs(q.x) - .55 : q.x)), 1. - smoothstep(.03, .03 + aw, abs(q.y - .15)));
+                bool on = r > .8; gl = uStyle > 3.5 ? vec3(.3, .48, .6) : vec3(.36, .4, .46); bMetal = on ? 0. : .82 * inn * (1. - fr) * o; bRough = mix(.92, .12, inn * (1. - fr));
+                if (on) { gl = vec3(.2, .12, .06); float cur = smoothstep(.12, .42, abs(q.x + ray.x * .3)); bEmis = vec3(1., .62, .26) * (.75 + .5 * cur) * inn * (1. - fr); } }
+              gl = mix(gl, uStyle < .5 ? vec3(.3, .22, .16) : vec3(.86, .84, .8), fr); gl *= .72 + .28 * smoothstep(1.2, .2, q.y - p.y + .9);
+              col = mix(col, mix(side, gl, inn), o); bEmis *= o; bMetal *= inn;
+            }
+            diffuseColor.rgb = col;
+          } else diffuseColor.rgb = wall * .92 * (1. - .12 * h21(floor(vWPos.xz * 1.5)));`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = bRough;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = bMetal;')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += bEmis;');
+    };
     const BLD_S = 17, BLD_N = 24, bldGeo = new THREE.BoxGeometry(1, 1, 1), bldSeed = new THREE.InstancedBufferAttribute(new Float32Array(BLD_N * 2), 1);
     bldSeed.setUsage(THREE.DynamicDrawUsage); bldGeo.setAttribute('aSeed', bldSeed);
-    const blds = inst(bldGeo, bldMat, BLD_N * 2);
+    const blds = inst(bldGeo, bldMat, BLD_N * 2), CELL = [2.7, 4.2, 2.7, 2.7, 2];
+    // כרכוב, מרפסות וסוככים — נפח אמיתי שמטיל צל על הקיר
+    const corniceMat = lam(0xffffff), cornice = inst(mergeGeometries([at(new THREE.BoxGeometry(1, .34, 1), 0, 0, 0), at(new THREE.BoxGeometry(.975, .5, .975), 0, -.4, 0)]), corniceMat, BLD_N * 2);
+    const BALC = 2, balcSlab = new THREE.BoxGeometry(1.25, .16, 1), rail = [at(tinted(balcSlab, 0xe9dcc2), 0, 0, 0)];
+    rail.push(at(tinted(new THREE.BoxGeometry(.06, .07, 1), 0x2b2a33), .59, .95, 0)); for (const sd of [-1, 1]) rail.push(at(tinted(new THREE.BoxGeometry(1.2, .06, .025), 0x2b2a33), 0, .95, sd * .487));
+    for (let k = 0; k <= 9; k++) rail.push(at(tinted(new THREE.BoxGeometry(.04, .9, .013), 0x2b2a33), .59, .5, -.487 + k * .1082));
+    rail.push(at(tinted(new THREE.BoxGeometry(.24, .26, .5), 0xb5623c), .42, .2, .12), at(tinted(new THREE.BoxGeometry(.32, .24, .46), 0x5f8f3c), .42, .43, .12));   // אדנית
+    const balconies = inst(mergeGeometries(rail), vcol(), BLD_N * 2 * BALC);
+    const awnGeo = (() => { const list = []; for (let k = 0; k < 8; k++) { const g = new THREE.BoxGeometry(1.55, .07, .125); g.rotateZ(-.42); list.push(tinted(at(g, .72, 0, -.4375 + k * .125), k % 2 ? 0xffffff : 0xcfcfcf)); list.push(tinted(at(new THREE.BoxGeometry(.05, .26, .125), 1.42, -.43, -.4375 + k * .125), k % 2 ? 0xffffff : 0xb8b8b8)); } return mergeGeometries(list); })();
+    const awnings = inst(awnGeo, vcol({ side: THREE.DoubleSide }), BLD_N * 4), AWN = [0xd8343f, 0x2f8f6b, 0xf0a52e, 0x2f6cb0, 0xf6efe0, 0xb5486f];
+    for (let i = 0; i < BLD_N * 4; i++) awnings.setColorAt(i, tmpC.set(0xffffff)); for (let i = 0; i < BUSH_N * 2; i++) bushes.setColorAt(i, tmpC.set(0xffffff));
     // דודי שמש על הגגות
-    const tankGeo = new THREE.CylinderGeometry(.42, .42, 1.5, 8); tankGeo.rotateZ(Math.PI / 2);
+    const tankGeo = new THREE.CylinderGeometry(.42, .42, 1.5, 12); tankGeo.rotateZ(Math.PI / 2);
     const panelGeo = new THREE.BoxGeometry(1.7, .08, 1.2); panelGeo.rotateX(.55);
-    const tanks = inst(tankGeo, lam(0xf2f0ea), BLD_N * 2), panels = inst(panelGeo, lam(0x27303f), BLD_N * 2);
+    const tanks = inst(tankGeo, lam(0xf2f0ea), BLD_N * 2), panels = inst(panelGeo, new THREE.MeshStandardMaterial({ color: 0x1b2a48, roughness: .15, metalness: .6 }), BLD_N * 2);
+
+    // הולכי רגל על המדרכות: גוף צבעוני, רגליים מתנדנדות
+    const PED_S = 23, PED_N = 7, PEDC = [0xe4572e, 0x2e86ab, 0xf6f2e6, 0x7b4b94, 0x3f7d4e, 0xf2b134, 0x33415c, 0xd65780];
+    const pedBody = inst(mergeGeometries([tinted(at(new THREE.CapsuleGeometry(.23, .42, 3, 8), 0, 1.12, 0), 0xffffff), tinted(at(new THREE.CapsuleGeometry(.07, .5, 2, 6), -.31, 1.08, 0), 0xe0e0e0), tinted(at(new THREE.CapsuleGeometry(.07, .5, 2, 6), .31, 1.08, 0), 0xe0e0e0)]), vcol({ flatShading: false }), PED_N * 2);
+    const pedHead = inst(mergeGeometries([tinted(at(new THREE.SphereGeometry(.19, 10, 8), 0, 1.72, 0), 0xe0ab80), tinted(at(new THREE.SphereGeometry(.205, 10, 6, 0, Math.PI * 2, 0, Math.PI * .5), 0, 1.75, -.03), 0x35241a)]), vcol({ flatShading: false }), PED_N * 2);
+    const legG = at(new THREE.CapsuleGeometry(.085, .62, 2, 6), 0, -.4, 0), pedLeg = inst(legG, lam(0x34405c), PED_N * 4);
+    for (let i = 0; i < PED_N * 2; i++) pedBody.setColorAt(i, tmpC.set(0xffffff));
 
     // ── אתרי ירושלים לצד הדרך ──
     const whiteMat = lam(0xf4f1ea, { emissive: 0x4a4038 }), darkMat = lam(0x3b3531), tintMat = lam(0xffffff);
     // label נשאר כתיעוד בקוד בלבד: במשחק אין שלטים עם שמות מקומות
     function landmark(side, len, label, build) {
       const g = new THREE.Group(); g.visible = false; build(g);
-      scene.add(g); return { g, side, len };
+      g.traverse(o => { if (o.isMesh) shade(o); }); scene.add(g); return { g, side, len };
     }
     let millSails = null;
     const LM = [
@@ -1599,7 +1715,7 @@ export function createProtocolRunner(root) {
     ];
 
     // ── אתרים של שאר הערים ──
-    const glassMat = lam(0x9fc4e8, { emissive: 0x1f3a52 }), goldMat = lam(0xf2c23e, { emissive: 0x6b4a00 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x9fc4e8, roughness: .12, metalness: .75 }), goldMat = new THREE.MeshStandardMaterial({ color: 0xffc436, roughness: .22, metalness: .85, emissive: 0x4a2f00 });
     const cyl = (mat, rt, rb, hgt, seg, x, y, z) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, hgt, seg), mat); m.position.set(x, y, z); return m; };
     const RED = 0xd0452c, WOOD = 0x8a5a36, CAMEL = 0xb98a55;
     const LM2 = {
@@ -1624,20 +1740,45 @@ export function createProtocolRunner(root) {
     };
 
     // דקלים וים — מופיעים רק בערים שיש בהן
-    const palmTrunk = inst(new THREE.CylinderGeometry(.14, .22, 6.4, 6), lam(0x8a6a4a), TREE_N * 2), palmCrown = inst(new THREE.ConeGeometry(2.1, 1.5, 7), lam(0x5f8a45), TREE_N * 2);
+    const bend = v => { const k = (v.y + 3.2) / 6.4; v.x += Math.sin(k * 1.5) * .35 - .35; };
+    const palmTrunk = inst(tinted(new THREE.CylinderGeometry(.15, .25, 6.4, 8, 14), 0x9a7650, v => { const ringK = Math.round((v.y + 3.2) / 6.4 * 14) % 2; v.x *= 1 + ringK * .14; v.z *= 1 + ringK * .14; bend(v); return ringK ? 1.08 : .74; }), vcol(), TREE_N * 2);
+    const palmGeo = (() => { const list = [], F = 13; for (let f = 0; f < F; f++) { const a = f / F * Math.PI * 2 + (f % 2) * .2, L = 2.5 + hash(f) * .7, up = f % 2 ? .95 : .4, pos = [], col = [], SEG = 6;
+        const P = (k, w) => { const r = k * L, y = up * r - k * k * L * (up + .55) - Math.abs(w) * .55, c = Math.cos(a), s2 = Math.sin(a); return [c * r - s2 * w, y, s2 * r + c * w]; }, wd = k => .5 * Math.sin(Math.PI * Math.min(1, k * .86 + .12)) + .02;
+        for (let i = 0; i < SEG; i++) { const k0 = i / SEG, k1 = (i + 1) / SEG; for (const sd of [-1, 1]) { const A = P(k0, 0), B = P(k1, 0), C = P(k0, sd * wd(k0)), D2 = P(k1, sd * wd(k1)), sh = .72 + k0 * .5; pos.push(...A, ...C, ...B, ...B, ...C, ...D2);
+          for (const m of [1.1, .85, 1.1, 1.1, .85, .85]) { tmpC.set(0x5f9440).multiplyScalar(sh * m); col.push(tmpC.r, tmpC.g, tmpC.b); } } }
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.computeVertexNormals(); list.push(g); }
+      list.push(tinted(at(new THREE.IcosahedronGeometry(.3, 1), 0, -.15, 0), 0xc77a2c)); return mergeGeometries(list); })();
+    const palmCrown = inst(palmGeo, leafy(.05, -3, { side: THREE.DoubleSide, flatShading: false }), TREE_N * 2);
     const seaTex = canvasTex(64, 256, (c, w, h) => { c.fillStyle = '#fff'; c.fillRect(0, 0, w, h); for (let i = 0; i < 70; i++) { c.fillStyle = `rgba(255,${200 + Math.random() * 40 | 0},${150 + Math.random() * 60 | 0},${.15 + Math.random() * .35})`; c.fillRect(Math.random() * w, Math.random() * h, 6 + Math.random() * 22, 1.5); } });
     seaTex.repeat.set(10, ROAD_LEN / 40);
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(320, ROAD_LEN), lam(0x3f8fb5, { map: seaTex, emissive: 0x123a52 })); sea.rotation.x = -Math.PI / 2; sea.position.set(0, .02, zMid); sea.visible = false; scene.add(sea);
+    const seaMat = new THREE.MeshStandardMaterial({ color: 0x3f8fb5, map: seaTex, roughness: .2, metalness: .1, envMapIntensity: 1.3 });
+    seaMat.onBeforeCompile = sh => { sh.uniforms.uTime = U.uTime; sh.uniforms.uD = U.uD;     // גלים: הנורמל מתנדנד, והשמש נשברת עליהם
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSea; uniform float uD;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSea = (modelMatrix * vec4(position, 1.)).xz - vec2(0., uD);');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vSea; uniform float uTime;').replace('#include <normal_fragment_maps>', `
+        { vec2 q = vSea; float t = uTime; vec2 d = vec2(cos(q.x * .9 + t * 1.4 + sin(q.y * .3) * 2.) + .6 * cos(q.x * 2.3 - t * 2.1 + q.y * 1.1), cos(q.y * .8 - t * 1.1 + sin(q.x * .4) * 2.) + .6 * cos(q.y * 2.1 + t * 1.9 - q.x * .7));
+          normal = normalize(normal + (viewMatrix * vec4(d.x * .1, 0., d.y * .13, 0.)).xyz); }`); };
+    const sea = shade(new THREE.Mesh(new THREE.PlaneGeometry(320, ROAD_LEN), seaMat), false); sea.rotation.x = -Math.PI / 2; sea.position.set(0, .02, zMid); sea.visible = false; scene.add(sea);
+
+    // ── אוויר: אלומות אור בין הבניינים, אבק זהוב וציפורים ──
+    const shaftTex = canvasTex(128, 128, (c, w, h) => { const g = c.createLinearGradient(0, 0, w, 0); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(.35, 'rgba(255,255,255,.8)'); g.addColorStop(.6, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, w, h);
+      c.globalCompositeOperation = 'destination-in'; const v = c.createLinearGradient(0, 0, 0, h); v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(.3, 'rgba(0,0,0,1)'); v.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = v; c.fillRect(0, 0, w, h); });
+    const SHAFT_N = 6, shafts = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: shaftTex, color: 0xffb35c, transparent: true, opacity: .2, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }), SHAFT_N);
+    shafts.frustumCulled = false; scene.add(shafts); for (let i = 0; i < SHAFT_N; i++) put(shafts, i, -5 + hash(i) * 3, 7.5, -14 - i * 21, 3.5 + hash(i + 4) * 3.5, 25, 1, .35, 0, .62);
+    const DUST = lite ? 70 : 150, dustPos = new Float32Array(DUST * 3), dustGeo = new THREE.BufferGeometry(); for (let i = 0; i < DUST; i++) dustPos.set([(Math.random() - .5) * 18, .4 + Math.random() * 8, 8 - Math.random() * 46], i * 3);
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3).setUsage(THREE.DynamicDrawUsage));
+    const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ size: .11, map: glowTex, color: 0xffd48a, transparent: true, opacity: .75, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })); dust.frustumCulled = false; scene.add(dust);
+    const BIRD_N = 9, birdGeo = new THREE.BufferGeometry(); birdGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, -.3, -1.3, .8, .15, 0, 0, .3, 0, 0, -.3, 0, 0, .3, 1.3, .8, .15], 3));
+    const birds = new THREE.InstancedMesh(birdGeo, new THREE.MeshBasicMaterial({ color: 0x4a3550, side: THREE.DoubleSide, fog: false }), BIRD_N); birds.frustumCulled = false; scene.add(birds);
 
     // ── ערים: כל פנייה בצומת מחליפה את הנוף ──
     const THEMES = [
-      { name: 'ירושלים', sky: 'jlm', fog: 0xf3be8e, mid: 0xeda39a, top: 0x4a76b8, stone: [.72, .57, .36], style: 0, floors: [3, 4], density: 1, sea: 0, palm: false, tanks: true, ground: 0xb39a72, walk: 0xd7c097, lm: [LM[1], LM[4], LM[3], LM[2], LM[0]] },
-      { name: 'תל אביב', sky: 'tlv', fog: 0xf5c9a2, mid: 0xf0aea0, top: 0x4687c9, stone: [.84, .82, .76], style: 1, floors: [3, 5], density: 1, sea: -1, seaColor: 0x3f93c0, palm: true, tanks: true, ground: 0xe6cf9f, walk: 0xcfc7b8, lm: [LM2.azrieli, LM2.beach] },
-      { name: 'חיפה', sky: 'haifa', fog: 0xf0c4a4, mid: 0xe9a9a4, top: 0x4c7dbd, stone: [.78, .7, .58], style: 1, floors: [3, 5], density: 1, sea: 1, seaColor: 0x3a86b4, palm: false, tanks: true, ground: 0xc9b48a, walk: 0xcfc2a8, lm: [LM2.bahai, LM2.crane] },
-      { name: 'טבריה', sky: 'tiberias', fog: 0xecbc9e, mid: 0xe6a59c, top: 0x4f7fb8, stone: [.2, .2, .23], style: 2, floors: [2, 3], density: .9, sea: -1, seaColor: 0x4a8fae, palm: true, tanks: false, ground: 0xb9a37c, walk: 0x8f8a84, lm: [LM2.boat] },
-      { name: 'באר שבע', sky: 'negev', fog: 0xf2c38c, mid: 0xeeb08e, top: 0x5a86bd, stone: [.8, .64, .42], style: 3, floors: [1, 3], density: .55, sea: 0, palm: true, tanks: true, ground: 0xdcb37a, walk: 0xd9bd8c, lm: [LM2.tent] },
-      { name: 'ים המלח', sky: 'deadsea', fog: 0xf3cdb0, mid: 0xecb3a6, top: 0x5f8cc0, stone: [.86, .8, .7], style: 3, floors: [1, 2], density: .15, sea: 1, seaColor: 0x57c4c4, palm: true, tanks: false, ground: 0xead9bd, walk: 0xe6dccb, lm: [LM2.salt] },
-      { name: 'אילת', sky: 'eilat', fog: 0xf4b78e, mid: 0xee9e92, top: 0x3f6fb8, stone: [.9, .88, .84], style: 4, floors: [4, 5], density: 1, sea: -1, seaColor: 0x2f7fc0, palm: true, tanks: false, ground: 0xe3c08e, walk: 0xd8cdbb, lm: [LM2.marina] },
+      { name: 'ירושלים', sky: 'jlm', fog: 0xffbd7c, mid: 0xf08f86, top: 0x3f6fc4, stone: [.72, .57, .36], style: 0, floors: [3, 4], density: 1, sea: 0, palm: false, tanks: true, ground: 0xb39a72, walk: 0xd7c097, lm: [LM[1], LM[4], LM[3], LM[2], LM[0]] },
+      { name: 'תל אביב', sky: 'tlv', fog: 0xffc890, mid: 0xf59c90, top: 0x3a82d6, stone: [.84, .82, .76], style: 1, floors: [3, 5], density: 1, sea: -1, seaColor: 0x3f93c0, palm: true, tanks: true, ground: 0xe6cf9f, walk: 0xcfc7b8, lm: [LM2.azrieli, LM2.beach] },
+      { name: 'חיפה', sky: 'haifa', fog: 0xfbc194, mid: 0xec9a98, top: 0x4279c8, stone: [.78, .7, .58], style: 1, floors: [3, 5], density: 1, sea: 1, seaColor: 0x3a86b4, palm: false, tanks: true, ground: 0xc9b48a, walk: 0xcfc2a8, lm: [LM2.bahai, LM2.crane] },
+      { name: 'טבריה', sky: 'tiberias', fog: 0xf7b98e, mid: 0xe99590, top: 0x447ac4, stone: [.2, .2, .23], style: 2, floors: [2, 3], density: .9, sea: -1, seaColor: 0x4a8fae, palm: true, tanks: false, ground: 0xb9a37c, walk: 0x8f8a84, lm: [LM2.boat] },
+      { name: 'באר שבע', sky: 'negev', fog: 0xffc57e, mid: 0xf4a27c, top: 0x4c80c8, stone: [.8, .64, .42], style: 3, floors: [1, 3], density: .55, sea: 0, palm: true, tanks: true, ground: 0xdcb37a, walk: 0xd9bd8c, lm: [LM2.tent] },
+      { name: 'ים המלח', sky: 'deadsea', fog: 0xffcda2, mid: 0xf0a698, top: 0x5088cc, stone: [.86, .8, .7], style: 3, floors: [1, 2], density: .15, sea: 1, seaColor: 0x57c4c4, palm: true, tanks: false, ground: 0xead9bd, walk: 0xe6dccb, lm: [LM2.salt] },
+      { name: 'אילת', sky: 'eilat', fog: 0xffb27e, mid: 0xf28c82, top: 0x3568c4, stone: [.9, .88, .84], style: 4, floors: [4, 5], density: 1, sea: -1, seaColor: 0x2f7fc0, palm: true, tanks: false, ground: 0xe3c08e, walk: 0xd8cdbb, lm: [LM2.marina] },
     ];
     const ALL_LM = LM.concat(Object.values(LM2));
     let TH = THEMES[0], curD = 0, lmD0 = 0, turn = null;
@@ -1647,6 +1788,8 @@ export function createProtocolRunner(root) {
       TH = THEMES[((i % THEMES.length) + THEMES.length) % THEMES.length]; lmD0 = curD;
       FOG.set(TH.fog); skyMat.uniforms.uMid.value.set(TH.mid); skyMat.uniforms.uTop.value.set(TH.top); skyline.material.map = skylineFor(TH.sky);
       bldMat.uniforms.uStone.value.setRGB(TH.stone[0], TH.stone[1], TH.stone[2]); bldMat.uniforms.uStyle.value = TH.style;
+      if (TH.style === 2) corniceMat.color.setRGB(.8, .76, .68); else corniceMat.color.setRGB(TH.stone[0] * 1.12, TH.stone[1] * 1.12, TH.stone[2] * 1.12);
+      curbs.userData.mat.color.set(TH.sea ? 0x2465b8 : 0xc8202e); shafts.visible = TH.sea !== -1;   // כחול־לבן בערי החוף, אדום־לבן בשאר
       ground.material.color.set(TH.ground); walkMat.color.set(TH.walk);
       sea.visible = TH.sea !== 0; if (TH.sea) { sea.position.x = TH.sea * 182; sea.material.color.set(TH.seaColor); }
       trees.visible = !TH.palm; palmTrunk.visible = palmCrown.visible = TH.palm;
@@ -1673,21 +1816,97 @@ export function createProtocolRunner(root) {
     const rings = Array.from({ length: 3 }, () => { const m = new THREE.Mesh(new THREE.RingGeometry(.92, 1.08, 40), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide })); m.visible = false; m.userData.t = 1; scene.add(m); return m; });
     function ring(x, z, color) { const r = rings.find(r => !r.visible) || rings[0]; r.position.set(x, 2.2, z); r.material.color.copy(hdr(color, 1.8)); r.userData.t = 0; r.visible = true; }
 
+    // הבזק עגול על הכביש, קונפטי ועשן צמיגים
+    const pulseMat = new THREE.MeshBasicMaterial({ map: canvasTex(128, 128, (c, w) => { const g = c.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2); g.addColorStop(0, 'rgba(255,255,255,.1)'); g.addColorStop(.7, 'rgba(255,255,255,.25)'); g.addColorStop(.88, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.fillRect(0, 0, w, w); }), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false });
+    const pulse = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), pulseMat); pulse.visible = false; pulse.position.y = .08; scene.add(pulse); let pulseT = 1;
+    const CF = lite ? 70 : 130, confetti = new THREE.InstancedMesh(new THREE.PlaneGeometry(.2, .3), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false, fog: false }), CF), cf = Array.from({ length: CF }, () => ({ life: 0 })); confetti.frustumCulled = false; confetti.visible = false; scene.add(confetti);
+    const CFC = ['#5CE6F2', '#FF6FDD', '#FFE14A', '#7CFC9A', '#ffffff', '#FF8A3C'];
+    const PF = lite ? 36 : 72, pfPos = new Float32Array(PF * 3).fill(-999), pfDat = new Float32Array(PF * 2), pf = Array.from({ length: PF }, () => ({ life: 0 })), pfGeo = new THREE.BufferGeometry(); let pfNext = 0, pfAcc = 0;
+    pfGeo.setAttribute('position', new THREE.BufferAttribute(pfPos, 3).setUsage(THREE.DynamicDrawUsage)); pfGeo.setAttribute('aDat', new THREE.BufferAttribute(pfDat, 2).setUsage(THREE.DynamicDrawUsage));
+    const pfMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uMap: { value: glowTex }, uH: { value: 700 }, uCol: { value: new THREE.Color(.93, .74, .56) } },
+      vertexShader: 'attribute vec2 aDat; uniform float uH; varying float vA; void main(){ vA = aDat.y; vec4 mv = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * mv; gl_PointSize = aDat.x * uH / max(-mv.z, .5); }',
+      fragmentShader: 'uniform sampler2D uMap; uniform vec3 uCol; varying float vA; void main(){ gl_FragColor = vec4(uCol, texture2D(uMap, gl_PointCoord).a * vA); \n#include <colorspace_fragment>\n }' });
+    const puffs = new THREE.Points(pfGeo, pfMat); puffs.frustumCulled = false; scene.add(puffs);
+    function puff(x, y, z, size, a, life) { const i = pfNext = (pfNext + 1) % PF, p = pf[i]; Object.assign(p, { life, max: life, size, a, vx: (Math.random() - .5) * 1.4, vy: .5 + Math.random() * .8 }); pfPos.set([x, y, z], i * 3); }
+    // הצלחה בצומת: קונפטי וגל אור בצבע הנתיב. טעות: גל אדום וענן אבק
+    function celebrate(l, color) { pulseT = 0; pulseMat.color.copy(hdr(color, 1.5)); pulse.position.x = l * LANE; if (calm) return; confetti.visible = true;
+      cf.forEach((p, i) => { const sd = i % 2 ? 1 : -1; Object.assign(p, { life: 1.5 + Math.random() * .9, x: l * LANE + sd * (1.7 + Math.random() * .5), y: .8, z: -3 - Math.random() * 3, vx: sd * (Math.random() * 3.4 - 1), vy: 8 + Math.random() * 8, vz: -7 - Math.random() * 9, rx: Math.random() * 6, ry: Math.random() * 6, sp: 5 + Math.random() * 9 }); confetti.setColorAt(i, tmpC.set(CFC[i % CFC.length])); }); confetti.instanceColor.needsUpdate = true; }
+    function crash(l) { pulseT = 0; pulseMat.color.copy(hdr('#ff2038', 1.6)); pulse.position.x = l * LANE; for (let i = 0; i < 16; i++) puff(l * LANE + (Math.random() - .5) * 3, .4 + Math.random(), -2 - Math.random() * 2, 1.6 + Math.random() * 1.6, .5, .9 + Math.random() * .5); }
+
+    // ── דגם האמבולנס: נבנה בקוד, החזית ל־‎-Z. מחזיר קבוצה וגלגלים מסתובבים ──
+    function part(geo, hex, x = 0, y = 0, z = 0) { const g = geo.index ? geo.toNonIndexed() : geo; g.deleteAttribute('uv'); g.translate(x, y, z); const n = g.attributes.position.count, col = new Float32Array(n * 3); tmpC.set(hex); for (let i = 0; i < n; i++) col.set([tmpC.r, tmpC.g, tmpC.b], i * 3); g.setAttribute('color', new THREE.BufferAttribute(col, 3)); return g; }
+    const rbox = (w, h, d, r = .05) => new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w / 2.01, h / 2.01, d / 2.01));
+    const RED_P = 0xe0182d, TRIM = 0x24262d, STEEL = 0xb9bec8;
+    function buildAmbulance() {
+      const paint = lite ? new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .26, envMapIntensity: 1.2 }) : new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: .34, clearcoat: .8, clearcoatRoughness: .12, envMapIntensity: 1.1 });
+      const trim = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .5, metalness: .1 });
+      const glass = new THREE.MeshStandardMaterial({ color: 0x6b8199, roughness: .1, metalness: .75, envMapIntensity: 1.7, emissive: 0x141c28 });
+      const decal = (w, h, draw) => new THREE.MeshStandardMaterial({ map: canvasTex(w, h, draw), transparent: true, roughness: .4, polygonOffset: true, polygonOffsetFactor: -2 });
+      const g = new THREE.Group(), add = (geo, m) => { const o = shade(new THREE.Mesh(geo, m)); g.add(o); return o; };
+      // גוף: פרופיל צד עם שמשה משופעת ובתי גלגלים, משוך לרוחב עם פינות מעוגלות
+      const sh = new THREE.Shape(); sh.moveTo(-2.16, .5); sh.lineTo(-1.8, .5); sh.absarc(-1.27, .46, .53, Math.PI, 0, true); sh.lineTo(.88, .5); sh.absarc(1.41, .46, .53, Math.PI, 0, true); sh.lineTo(2.14, .5);
+      sh.quadraticCurveTo(2.24, .52, 2.24, .75); sh.quadraticCurveTo(2.24, 1.2, 2.05, 1.28); sh.lineTo(1.72, 1.4); sh.lineTo(1.0, 2.26); sh.quadraticCurveTo(.88, 2.42, .6, 2.42); sh.lineTo(-2.0, 2.42); sh.quadraticCurveTo(-2.16, 2.42, -2.16, 2.26); sh.closePath();
+      const body = new THREE.ExtrudeGeometry(sh, { depth: 1.8, bevelEnabled: true, bevelThickness: .1, bevelSize: .08, bevelSegments: 4, curveSegments: 10 }); body.translate(0, 0, -.9); body.rotateY(Math.PI / 2); add(body, paint);
+      // דלתות אחוריות: מדבקות מחזירות אור, חלונות, ידיות וצירים
+      add(new THREE.PlaneGeometry(1.8, 1.82).translate(0, 1.5, 2.25), decal(720, 728, (c, w, h) => {
+        c.clearRect(0, 0, w, h); c.save(); c.beginPath(); c.rect(18, 452, w - 36, 236); c.clip(); c.fillStyle = '#ffd23c'; c.fillRect(0, 440, w, 260); c.fillStyle = '#e0182d';     // שברונים אדום־צהוב
+        for (let k = -4; k < 9; k++) for (const sd of [-1, 1]) { c.beginPath(); const y = 440 + k * 76; c.moveTo(w / 2, y - 130); c.lineTo(w / 2 + sd * w / 2, y + 90); c.lineTo(w / 2 + sd * w / 2, y + 128); c.lineTo(w / 2, y - 92); c.fill(); } c.restore();
+        c.fillStyle = '#d3122a'; c.direction = 'rtl'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = `400 104px ${FONT}`; c.fillText('אמבולנס', w / 2, 62);
+        c.strokeStyle = 'rgba(30,32,44,.5)'; c.lineWidth = 5; c.beginPath(); c.roundRect(14, 120, w - 28, 572, 26); c.stroke(); c.strokeStyle = 'rgba(20,22,32,.85)'; c.lineWidth = 7; c.beginPath(); c.moveTo(w / 2, 120); c.lineTo(w / 2, 692); c.stroke(); }));
+      add(mergeGeometries([-1, 1].map(sd => rbox(.66, .62, .05, .024).toNonIndexed().translate(sd * .43, 1.67, 2.255))), glass);
+      const T = [];
+      for (const sd of [-1, 1]) {
+        for (const [y, h] of [[1.985, .035], [1.355, .035]]) T.push(part(rbox(.74, h, .07, .015), TRIM, sd * .43, y, 2.26)); for (const x of [.07, .79]) T.push(part(rbox(.035, .66, .07, .015), TRIM, sd * x, 1.67, 2.26));   // מסגרות חלון
+        T.push(part(rbox(.05, .3, .08, .02), STEEL, sd * .085, 1.16, 2.29)); for (const y of [.95, 1.5, 2.1]) T.push(part(rbox(.09, .1, .06, .02), STEEL, sd * .92, y, 2.25));
+        T.push(part(rbox(.2, .86, .1, .04), TRIM, sd * .97, 1.3, 2.22));                                                              // בית פנס אחורי
+        T.push(part(rbox(.13, .15, .05, .02), 0xffa726, sd * .97, 1.6, 2.28), part(rbox(.13, .14, .05, .02), 0xf4f6ff, sd * .97, 1.0, 2.28));
+        T.push(part(rbox(.05, .05, .24, .02), TRIM, sd * 1.06, 1.62, -1.32), part(rbox(.12, .4, .24, .05), TRIM, sd * 1.2, 1.68, -1.36));   // מראות
+        T.push(part(rbox(.07, .12, 2.1, .03), TRIM, sd * 1.0, .56, -.08), part(rbox(.42, .3, .04, .015), 0x15161b, sd * .78, .36, 1.86));   // מדרגת צד ומגן בוץ
+        T.push(part(rbox(.4, .2, .08, .04), 0xfff3cf, sd * .74, .98, -2.31), part(rbox(.46, .26, .05, .05), TRIM, sd * .74, .98, -2.3), part(new THREE.CylinderGeometry(.018, .018, 3, 6).rotateX(Math.PI / 2), STEEL, sd * .82, 2.56, .5));      // פנס ומסילת גג
+      }
+      T.push(part(rbox(2.02, .24, .3, .07), TRIM, 0, .53, 2.3), part(rbox(1.3, .04, .26, .015), STEEL, 0, .665, 2.32), part(rbox(1.96, .26, .2, .07), TRIM, 0, .56, -2.28));       // פגושים ומדרגה
+      T.push(part(rbox(.86, .3, .05, .05), TRIM, 0, .94, -2.31), ...[.86, .94, 1.02].map(y => part(rbox(.78, .025, .06, .01), STEEL, 0, y, -2.32)));
+      T.push(part(rbox(1.7, .1, 3.8, .04), 0x17181d, 0, .42, 0), part(new THREE.CylinderGeometry(.045, .045, .3, 10).rotateX(Math.PI / 2), 0x4a4d55, -.6, .34, 2.25));
+      T.push(part(rbox(.92, .17, .74, .07), 0xe6e8ee, 0, 2.58, 1.35), ...[-.24, -.08, .08, .24].map(z => part(rbox(.74, .02, .07, .008), 0x6d7280, 0, 2.672, 1.35 + z)));         // מזגן גג
+      T.push(part(rbox(1.72, .1, .42, .04), TRIM, 0, 2.54, .25), part(new THREE.CylinderGeometry(.012, .018, .75, 6), TRIM, .72, 2.86, .75));                                  // בסיס הצ'קלקה ואנטנה
+      add(mergeGeometries(T), trim);
+      add(new THREE.PlaneGeometry(1.5, .74).rotateX(-Math.PI / 2).translate(0, 2.512, -.42), decal(256, 128, (c, w, h) => { c.fillStyle = '#d3122a'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = `400 104px ${FONT}`; c.fillText('101', w / 2, h / 2 + 5); }));
+      add(new THREE.PlaneGeometry(.56, .15).translate(0, .53, 2.462), decal(256, 68, (c, w, h) => { c.fillStyle = '#ffcf22'; c.fillRect(0, 0, w, h); c.fillStyle = '#1b4fb4'; c.fillRect(0, 0, 28, h); c.fillStyle = '#111'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '700 46px Arial, sans-serif'; c.fillText('101·26·101', w / 2 + 14, h / 2 + 3); }));
+      // צדדים: פס אדום־צהוב, כיתוב, וחלון
+      const sideMat = decal(1024, 512, (c, w, h) => { c.clearRect(0, 0, w, h); c.fillStyle = '#e0182d'; c.fillRect(0, 300, w, 92); c.fillStyle = '#ffd23c'; c.fillRect(0, 398, w, 26); c.fillStyle = '#d3122a'; c.direction = 'rtl'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = `400 150px ${FONT}`; c.fillText('אמבולנס', w / 2, 190); c.strokeStyle = 'rgba(30,32,44,.4)'; c.lineWidth = 4; c.strokeRect(w * .7, 20, 4, 470); });
+      const winS = new THREE.Shape(); winS.moveTo(.62, 1.42); winS.lineTo(1.56, 1.42); winS.lineTo(.96, 2.14); winS.lineTo(.62, 2.14); winS.closePath(); const cab = [];
+      for (const sd of [-1, 1]) { add(new THREE.PlaneGeometry(2.7, 1.3).rotateY(sd * Math.PI / 2).translate(sd * 1.004, 1.5, .78), sideMat); const q = new THREE.ShapeGeometry(winS).rotateY(sd * Math.PI / 2); if (sd < 0) q.scale(1, 1, -1); q.translate(sd * 1.006, 0, 0); cab.push(q); }
+      const cabGlass = glass.clone(); cabGlass.side = THREE.DoubleSide; add(mergeGeometries(cab), cabGlass);
+      const ws = new THREE.PlaneGeometry(1.72, .98).rotateY(Math.PI).rotateX(.7); ws.translate(0, 1.9, -1.445); add(ws, cabGlass);
+      // גלגלים: צמיג, חישוק וחישורים. הקבוצה הפוכה, כדי שהסיבוב יתאים לכיוון הנסיעה
+      const wg = new THREE.Group(), spin = []; wg.rotation.y = Math.PI; g.add(wg);
+      const tyre = new THREE.CylinderGeometry(.43, .43, .28, 22).rotateZ(Math.PI / 2), W = [part(tyre, 0x1b1c21), part(new THREE.CylinderGeometry(.27, .27, .3, 18).rotateZ(Math.PI / 2), STEEL), part(new THREE.CylinderGeometry(.09, .09, .33, 10).rotateZ(Math.PI / 2), 0x5a5f6b)];
+      for (let k = 0; k < 5; k++) W.push(part(new THREE.BoxGeometry(.315, .34, .06).translate(0, .1, 0).rotateX(k * Math.PI * .4), 0x7c8290)); const wheelG = mergeGeometries(W);
+      for (const [x, z] of [[-.86, -1.27], [.86, -1.27], [-.86, 1.41], [.86, 1.41]]) { const w = shade(new THREE.Mesh(wheelG, trim)); w.position.set(x, .43, z); wg.add(w); spin.push(w); }
+      return { g, spin };
+    }
+
     // ── האמבולנס: צ'קלקה אדומה בלבד ──
     const addMat = (color, opacity) => new THREE.MeshBasicMaterial({ map: glowTex, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-    const car = new THREE.Group(), carBody = new THREE.Group(); car.add(carBody); scene.add(car);
-    const carShadow = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 7.4), new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })); carShadow.rotation.x = -Math.PI / 2; carShadow.position.set(.5, .04, .9); car.add(carShadow);
+    const car = new THREE.Group(), carBody = new THREE.Group(); car.add(carBody); car.scale.setScalar(1.08); scene.add(car);
+    const carShadow = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 7.4), new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: .8, depthWrite: false })); carShadow.rotation.x = -Math.PI / 2; carShadow.position.set(.1, .04, .1); car.add(carShadow);
     const wheels = [], beaconMat = [0, 1].map(() => new THREE.MeshBasicMaterial({ toneMapped: false })), beaconHalo = [0, 1].map(() => new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), addMat(new THREE.Color(1, .08, .1), 1)));
-    [-1, 1].forEach((sd, i) => { const b = new THREE.Mesh(new THREE.BoxGeometry(.5, .16, .34), beaconMat[i]); b.position.set(sd * .42, 2.62, .25); beaconHalo[i].position.set(sd * .42, 2.66, .46); carBody.add(b, beaconHalo[i]); });
+    [-1, 1].forEach((sd, i) => { const b = new THREE.Mesh(mergeGeometries([rbox(.68, .19, .36, .08).translate(sd * .46, 2.67, .25), rbox(.2, .13, .14, .05).translate(sd * .82, 2.55, 2.06)]), beaconMat[i]); beaconHalo[i].position.set(sd * .46, 2.7, .48); carBody.add(b, beaconHalo[i]); });
     const beaconL = new THREE.PointLight(0xff1428, 0, 13, 1.8); beaconL.position.set(0, 3.9, .6); carBody.add(beaconL);
     const tailMat = new THREE.MeshBasicMaterial({ color: hdr(0xff2018, 1.6), toneMapped: false });
-    for (const sd of [-1, 1]) { const t = new THREE.Mesh(new THREE.BoxGeometry(.13, .24, .04), tailMat); t.position.set(sd * .93, 1.3, 2.29); carBody.add(t); }
+    for (const sd of [-1, 1]) { const t = new THREE.Mesh(rbox(.13, .32, .05, .02), tailMat); t.position.set(sd * .97, 1.3, 2.28); carBody.add(t); }
+    // פנסים קדמיים: אלומה רכה וכתם אור על הכביש; מאחור זוהר אדום שמתחזק בבלימה
+    const beamTex = canvasTex(128, 256, (c, w, h) => { c.filter = 'blur(6px)'; const g = c.createLinearGradient(0, h, 0, 0); g.addColorStop(0, 'rgba(255,255,255,.95)'); g.addColorStop(.35, 'rgba(255,255,255,.4)'); g.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = g; c.beginPath(); c.moveTo(w * .4, h - 8); c.lineTo(w * .6, h - 8); c.lineTo(w * .94, 12); c.lineTo(w * .06, 12); c.fill(); });
+    for (const sd of [-1, 1]) { const p = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 13).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: beamTex, color: 0xffe2a6, transparent: true, opacity: .42, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })); p.position.set(sd * .75, .07, -8.4); car.add(p); }
+    const tailHalo = [-1, 1].map(sd => { const h = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), addMat(new THREE.Color(1, .1, .06), .4)); h.position.set(sd * .97, 1.3, 2.36); carBody.add(h); return h; });
+    const roadRed = new THREE.Mesh(new THREE.PlaneGeometry(9, 9).rotateX(-Math.PI / 2), addMat(new THREE.Color(1, .06, .1), 0)); roadRed.position.set(0, .065, .5); car.add(roadRed);
 
     // ── פריטים לאיסוף ──
-    const std = (color, emissive, ei = .35) => new THREE.MeshLambertMaterial({ color, emissive, emissiveIntensity: ei });
-    const mWhite = std(0xf8f8f8, 0xffffff, .25), mRed = std(0xef233c, 0xff1830, .55), mSkin = std(0xf2c9a0, 0xf2a060, .3), mPad = std(0xfdeedd, 0xffe0c0, .3);
-    const haloGeo = new THREE.PlaneGeometry(2.6, 2.6);
-    function withHalo(g, color) { const h = new THREE.Mesh(haloGeo, addMat(new THREE.Color(color).multiplyScalar(.8), .6)); h.position.z = -.25; const o = new THREE.Group(); o.add(g, h); return o; }
+    const std = (color, emissive, ei = .35) => new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: ei * .7, roughness: .28, metalness: .05, envMapIntensity: 1.2 });
+    const mWhite = std(0xf4f4f4, 0xffffff, .08), mRed = std(0xef233c, 0xff1830, .55), mSkin = std(0xf2c9a0, 0xf2a060, .3), mPad = std(0xfdeedd, 0xffe0c0, .1);
+    const haloGeo = new THREE.PlaneGeometry(2.6, 2.6), orbRing = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), ringTex = pulseMat.map;
+    function withHalo(g, color) { const h = new THREE.Mesh(haloGeo, addMat(new THREE.Color(color).multiplyScalar(.8), .3)); h.position.z = -.25; const o = new THREE.Group(); g.traverse(m => { if (m.isMesh) m.castShadow = true; });
+      const base = new THREE.Mesh(orbRing, addMat(new THREE.Color(color).lerp(new THREE.Color(0xffc860), .35), .9)); base.material.map = ringTex; base.position.y = -1.17; o.add(g, h, base); return o; }
     const PROTO = {};
     { const g = new THREE.Group(), cap = new THREE.Mesh(new THREE.CapsuleGeometry(.27, .62, 4, 12), mWhite), half = new THREE.Mesh(new THREE.CylinderGeometry(.275, .275, .31, 12), mRed), end = new THREE.Mesh(new THREE.SphereGeometry(.275, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), mRed);
       half.position.y = .155; end.position.y = .31; g.add(cap, half, end); g.rotation.z = .7; const s = new THREE.Group(); s.add(g); PROTO.pill = withHalo(s, 0xff6070); }
@@ -1719,7 +1938,7 @@ export function createProtocolRunner(root) {
       screen.position.set(-.16, .08, 0); btn.rotation.x = Math.PI / 2; btn.position.set(.3, -.14, 0); hd.position.y = .38; s.add(box, screen, btn, hd); PROTO.aed = withHalo(s, 0xc0ff50); }
     const coneProto = new THREE.Group();
     { const o = std(0xff6a10, 0xff4400, .35), w = std(0xffffff, 0xffffff, .4), body = new THREE.Mesh(new THREE.ConeGeometry(.4, 1.05, 14), o), band = new THREE.Mesh(new THREE.CylinderGeometry(.2, .275, .2, 14), w), base = new THREE.Mesh(new THREE.BoxGeometry(.9, .07, .9), o);
-      body.position.y = .56; band.position.y = .55; base.position.y = .035; coneProto.add(body, band, base); }
+      body.position.y = .56; band.position.y = .55; base.position.y = .035; coneProto.add(body, band, base); coneProto.traverse(m => { if (m.isMesh) shade(m); }); }
 
     // ── שערים ──
     const gantryMat = lam(0x5a5d68);
@@ -1737,15 +1956,18 @@ export function createProtocolRunner(root) {
       });
     }
     const zebraTex = canvasTex(64, 16, (c, w, h) => { c.fillStyle = '#f4f1e8'; c.fillRect(0, 0, w / 2, h); }); zebraTex.repeat.set(12, 1);
-    const crossMat = lam(0x8b867f), zebraMat = new THREE.MeshBasicMaterial({ map: zebraTex, transparent: true, opacity: .85, depthWrite: false });
+    const crossMat = lam(0xffffff, { map: asphaltTex }), zebraMat = new THREE.MeshBasicMaterial({ map: zebraTex, transparent: true, opacity: .85, depthWrite: false });
     const flat = (w, d) => { const g = new THREE.PlaneGeometry(w, d); g.rotateX(-Math.PI / 2); return g; };
-    const crossG = flat(170, 15), zebraG = flat(ROAD_HALF * 2 - 1, 2.6), laneArrowG = flat(1.7, 4.2);
+    const crossG = flat(170, 15), crossSideG = flat(82, 15), zebraG = flat(ROAD_HALF * 2 - 1, 2.6), laneArrowG = flat(1.7, 4.2);
     const GH = 4.6, signG = new THREE.PlaneGeometry(LANE - .12, 2.3);
     function buildGate(g) {
       const grp = new THREE.Group(); grp.userData = { lanes: [], tex: [] };
-      const cross = new THREE.Mesh(crossG, crossMat); cross.position.set(0, .035, -10.5); const zebra = new THREE.Mesh(zebraG, zebraMat); zebra.position.set(0, .05, -1.4); grp.add(cross, zebra);
-      const beam = new THREE.Mesh(boxG, gantryMat); beam.scale.set(LANE * 3 + 1.4, .22, .22); beam.position.y = GH + 2.45; grp.add(beam);
-      for (const sd of [-1, 1]) { const col = new THREE.Mesh(boxG, gantryMat); col.scale.set(.22, GH + 2.5, .22); col.position.set(sd * (LANE * 1.5 + .6), (GH + 2.5) / 2, 0); grp.add(col); }
+      const cross = new THREE.Mesh(crossG, crossMat); cross.position.set(0, .035, -10.5); const zebra = new THREE.Mesh(zebraG, zebraMat); zebra.position.set(0, .05, -1.4); grp.add(shade(cross, false), zebra);
+      for (const sd of [-1, 1]) { const c = shade(new THREE.Mesh(crossSideG, crossMat), false); c.position.set(sd * 46.85, .29, -10.5); grp.add(c); }   // הכביש החוצה מכסה גם את המדרכות
+      const beam = new THREE.Mesh(boxG, gantryMat); beam.scale.set(LANE * 3 + 1.4, .22, .22); beam.position.y = GH + 2.45; grp.add(shade(beam));
+      const beam2 = new THREE.Mesh(boxG, gantryMat); beam2.scale.set(LANE * 3 + 1.4, .12, .12); beam2.position.set(0, GH + .1, -.1); grp.add(beam2);
+      for (let k = -8; k <= 8; k++) { const br = new THREE.Mesh(boxG, gantryMat); br.scale.set(.07, 2.45, .07); br.position.set(k * .61, GH + 1.25, -.2); br.rotation.z = k % 2 ? .25 : -.25; grp.add(br); }
+      for (const sd of [-1, 1]) { const col = new THREE.Mesh(boxG, gantryMat); col.scale.set(.22, GH + 2.5, .22); col.position.set(sd * (LANE * 1.5 + .6), (GH + 2.5) / 2, 0); const foot = new THREE.Mesh(boxG, stoneMat); foot.scale.set(.6, .7, .6); foot.position.set(col.position.x, .35, 0); grp.add(shade(col), shade(foot)); }
       g.opts.forEach((o, l) => {
         const x = (l - 1) * LANE;
         if (!o) {   // הכיוון הזה סגור
@@ -1755,7 +1977,8 @@ export function createProtocolRunner(root) {
           const s = new THREE.Mesh(signG, new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false })); s.position.set(x, GH + 1.2, .05); grp.add(s);
         } else {
           const t = signTex(o.label.split('\n'), o.color, l - 1); grp.userData.tex.push(t);
-          const sign = new THREE.Mesh(signG, new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false })); sign.position.set(x, GH + 1.2, .05); grp.add(sign);
+          const sign = new THREE.Mesh(signG, new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false })); sign.position.set(x, GH + 1.2, .16); grp.add(sign);
+          const back = new THREE.Mesh(boxG, darkMat); back.scale.set(LANE - .2, 2.2, .2); back.position.set(x, GH + 1.2, .04); grp.add(shade(back));
           const a = new THREE.Mesh(laneArrowG, new THREE.MeshBasicMaterial({ map: arrowTex[l], color: o.color, transparent: true, depthWrite: false, toneMapped: false })); a.position.set(x, .06, 8); grp.add(a);
         }
         grp.userData.lanes.push([]);
@@ -1763,83 +1986,103 @@ export function createProtocolRunner(root) {
       return grp;
     }
     const tintGeo = new THREE.PlaneGeometry(1, 1); tintGeo.rotateX(-Math.PI / 2); tintGeo.translate(0, 0, -.5);
-    const tints = [0, 1, 2].map(l => { const m = new THREE.Mesh(tintGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: .34, depthWrite: false, toneMapped: false })); m.position.set((l - 1) * LANE, .05, 2); m.visible = false; scene.add(m); return m; });
+    // נתיבי הבחירה: שטיח אור עם חצים זורמים קדימה; הנתיב שהאמבולנס נמצא בו בוהק יותר
+    const tints = [0, 1, 2].map(l => { const m = new THREE.Mesh(tintGeo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uCol: { value: new THREE.Color() }, uTime: U.uTime, uLen: { value: 1 }, uSel: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: `uniform vec3 uCol; uniform float uTime, uLen, uSel; varying vec2 vUv;
+        void main(){ float x = abs(vUv.x - .5) * 2., m = vUv.y * uLen, ph = fract((m + x * 1.5) / 4.2 - uTime * (1. + uSel * .7)), w = fwidth(m) / 4.2;
+          float chev = smoothstep(0., .04 + w, ph) * (1. - smoothstep(.3, .34 + w, ph)) * step(x, .74) * clamp(1.2 - w * 3., .25, 1.);
+          float edge = smoothstep(.86, .95, x), glow = pow(x, 6.) * .3, near = smoothstep(0., 7., m);
+          float a = (mix(.24, .42, uSel) + chev * mix(.2, .42, uSel) + edge * mix(.45, .9, uSel) + glow) * near;
+          gl_FragColor = vec4(uCol * (1. + chev * .25 * uSel), min(a, .95));
+          #include <colorspace_fragment>
+        }` })); m.position.set((l - 1) * LANE, .055, 3); m.visible = false; scene.add(m); return m; });
 
     // ── בית החולים ──
-    const hosp = new THREE.Group(); hosp.visible = false; scene.add(hosp);
+    const hosp = new THREE.Group(); hosp.visible = false; scene.add(hosp); const flags = [];
+    const glow = (hex, k) => new THREE.MeshBasicMaterial({ color: hdr(hex, k), toneMapped: false });
+    const hv = new THREE.MeshLambertMaterial({ vertexColors: true });
     {
-      const geo = new THREE.BoxGeometry(1, 1, 1); geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array([3.3, 8.1, 5.7]), 1));
-      const body = new THREE.InstancedMesh(geo, bldMat, 3); body.frustumCulled = false;
-      [[0, 15, -9.5, 28, 30, 17], [-23, 8, -9, 18, 16, 15], [23, 8, -9, 18, 16, 15]].forEach((b, i) => put(body, i, ...b));
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(15, .6, 6.5), darkMat); canopy.position.set(0, 5.9, 1.8);
-      // פנים המיון מצויר כמסדרון בפרספקטיבה, כדי שהכניסה תיראה כמו חלל ולא כמו קיר מואר
-      const hall = document.createElement('canvas'); hall.width = 512; hall.height = 230;
-      { const x = hall.getContext('2d'), quad = (c, pts) => { x.fillStyle = c; x.beginPath(); pts.forEach(([px, py], i) => i ? x.lineTo(px, py) : x.moveTo(px, py)); x.fill(); };
-        x.fillStyle = '#f3e2c0'; x.fillRect(0, 0, 512, 230); quad('#e6d2a8', [[0, 0], [186, 62], [326, 62], [512, 0]]); quad('#c9b48c', [[0, 230], [186, 150], [326, 150], [512, 230]]);
-        x.fillStyle = '#fff7e2'; x.fillRect(186, 62, 140, 88); quad('#ffffff', [[150, 14], [362, 14], [336, 34], [176, 34]]); quad('#ffffff', [[204, 44], [308, 44], [300, 54], [212, 54]]);
-        x.strokeStyle = 'rgba(110, 82, 44, .55)'; x.lineWidth = 2; [[0, 0, 186, 62], [512, 0, 326, 62], [0, 230, 186, 150], [512, 230, 326, 150]].forEach(([a, b, c, d]) => { x.beginPath(); x.moveTo(a, b); x.lineTo(c, d); x.stroke(); }); x.strokeRect(186, 62, 140, 88);
-        x.fillStyle = '#e0142c'; x.fillRect(249, 84, 14, 44); x.fillRect(234, 99, 44, 14); }
-      const hallTex = new THREE.CanvasTexture(hall); hallTex.colorSpace = THREE.SRGBColorSpace;
-      const door = new THREE.Mesh(new THREE.PlaneGeometry(12, 5.4), new THREE.MeshBasicMaterial({ map: hallTex, color: hdr(0xffffff, 1.12), toneMapped: false })); door.position.set(0, 2.7, -.94);
-      const plate = new THREE.Mesh(new THREE.BoxGeometry(6, 6, .5), whiteMat); plate.position.set(0, 25, -.8);
-      const crossMat = new THREE.MeshBasicMaterial({ color: hdr(0xe0142c, 1.5), toneMapped: false });
-      const c1 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 4.4, .6), crossMat), c2 = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.5, .6), crossMat); c1.position.set(0, 25, -.6); c2.position.set(0, 25, -.6);
-      hosp.add(body, canopy, door, plate, c1, c2, boxes(darkMat, [[-6.9, 2.8, 4.6, .5, 5.6, .5], [6.9, 2.8, 4.6, .5, 5.6, .5]]));
+      const N = 5, geo = new THREE.BoxGeometry(1, 1, 1); geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array([-3.3, -8.1, -5.7, -2.2, -4.4]), 1));
+      const body = shade(new THREE.InstancedMesh(geo, bldMat, N)); body.frustumCulled = false;
+      [[0, 17.7, -9.5, 28, 24.6, 17], [-23, 8, -9, 18, 16, 15], [23, 8, -9, 18, 16, 15], [-10, 2.7, -9.5, 8, 5.4, 17], [10, 2.7, -9.5, 8, 5.4, 17]].forEach((b, i) => put(body, i, ...b)); hosp.add(body);
+      hosp.add(boxes(corniceMat, [[0, 30.2, -9.5, 29, .6, 18], [-23.5, 16.2, -9, 18.6, .5, 16], [23.5, 16.2, -9, 18.6, .5, 16]]));
+      // חדר המיון: חלל אמיתי שהאמבולנס נכנס אליו — רצפה מבריקה, פסי תאורה, דלפק, מיטות ווילונות
+      const room = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), D0 = -15.5, R = [];
+      const quad = (w, h, hex, k0, k1, place) => { const g = new THREE.PlaneGeometry(w, h, 1, 6).toNonIndexed(); g.deleteAttribute('uv'); const p = g.attributes.position, c = new Float32Array(p.count * 3); tmpC.set(hex); for (let i = 0; i < p.count; i++) { const k = k0 + (k1 - k0) * (p.getY(i) / h + .5); c.set([tmpC.r * k, tmpC.g * k, tmpC.b * k], i * 3); } g.setAttribute('color', new THREE.BufferAttribute(c, 3)); place(g); R.push(g); };
+      quad(12, 14.5, 0xd8cbb4, .62, .95, g => g.rotateX(-Math.PI / 2).translate(0, .035, -8.2)); quad(12, 14.5, 0xf6efe2, .7, 1, g => g.rotateX(Math.PI / 2).translate(0, 5.38, -8.2));
+      quad(12, 5.4, 0xfff4de, .82, 1, g => g.translate(0, 2.7, D0 + .1)); for (const sd of [-1, 1]) { quad(14.5, 5.4, 0xeadfca, .66, .96, g => g.rotateY(-sd * Math.PI / 2).translate(sd * 5.86, 2.7, -8.2)); quad(14.5, .5, 0x2fa39a, .9, 1, g => g.rotateY(-sd * Math.PI / 2).translate(sd * 5.83, 1.25, -8.2)); }
+      const F = [part(rbox(3.6, 1.15, .9, .12), 0x2fa39a, 0, .6, -13.6), part(rbox(3.9, .12, 1.1, .05), 0xfff8ec, 0, 1.24, -13.6)];
+      for (const sd of [-1, 1]) for (const z of [-5, -9]) { F.push(part(rbox(1.0, .2, 2.2, .08), 0xf7fbff, sd * 4.7, .95, z), part(rbox(.8, .14, .5, .06), 0xbfe3f2, sd * 4.7, 1.1, z - .75), part(rbox(.9, .1, 2, .03), 0x8b94a3, sd * 4.7, .5, z)); for (const dz of [-.85, .85]) F.push(part(new THREE.CylinderGeometry(.11, .11, .1, 10).rotateZ(Math.PI / 2), 0x23262e, sd * 4.7, .14, z + dz), part(rbox(.06, .7, .06, .02), 0x8b94a3, sd * 4.7, .55, z + dz));
+        F.push(part(rbox(.09, 2.9, 1.7, .04), sd * z > 0 ? 0x7cc4d8 : 0x9bd0b4, sd * 4.9, 2.1, z - 2), part(new THREE.CylinderGeometry(.03, .03, 2, 6), 0xaab0bb, sd * 3.95, 1.2, z - .9), part(rbox(.24, .36, .1, .04), 0xd9f1ff, sd * 3.95, 2.1, z - .9)); }
+      hosp.add(new THREE.Mesh(mergeGeometries(R), room), new THREE.Mesh(mergeGeometries(F), new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x6a5f50 })));
+      hosp.add(boxes(glow(0xffffff, 1.5), [-3, 3].flatMap(x => [-3, -6.5, -10, -13].map(z => [x, 5.34, z, .5, .05, 2.4])))); hosp.add(boxes(glow(0xe0142c, 1.2), [[0, 3.3, D0 + .2, .5, 1.7, .1], [0, 3.3, D0 + .2, 1.7, .5, .1]]));
+      const refl = new THREE.Mesh(new THREE.PlaneGeometry(9, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glowTex, color: 0xfff0d0, transparent: true, opacity: .5, blending: THREE.AdditiveBlending, depthWrite: false })); refl.position.set(0, .06, -8); hosp.add(refl);
+      // גגון: לוח מעוגל עם פס אדום זוהר, עמודים עגולים ותאורה מלמטה
+      const C = [part(rbox(17, .55, 7.6, .25), 0xf6f1e6, 0, 5.95, 2.2), part(rbox(17.5, .16, 8, .07), 0x3a3f4c, 0, 5.62, 2.2)];
+      for (const sd of [-1, 1]) { C.push(part(new THREE.CylinderGeometry(.24, .24, 5.6, 14), 0xf6f1e6, sd * 7.4, 2.8, 5), part(new THREE.CylinderGeometry(.42, .5, .5, 14), 0x3a3f4c, sd * 7.4, .25, 5), part(rbox(.4, 5.4, .5, .08), 0x3a3f4c, sd * 6.1, 2.7, -.85));
+        C.push(part(rbox(7.4, .16, .2, .06), 0x3a3f4c, sd * 10, 4.4, -.92), part(rbox(7.4, .16, .2, .06), 0x3a3f4c, sd * 10, 1, -.92)); for (let k = 0; k < 5; k++) C.push(part(rbox(.12, 3.5, .2, .04), 0x3a3f4c, sd * (6.6 + k * 1.75), 2.7, -.92));
+        for (let k = 0; k < 4; k++) C.push(part(new THREE.CylinderGeometry(.13, .13, .95, 10), k % 2 ? 0xffcf33 : 0xe0182d, sd * (6.75 + k * .02), .5, 7.6 + k * 1.7)); }
+      const can = shade(new THREE.Mesh(mergeGeometries(C), hv)); hosp.add(can);
+      hosp.add(boxes(new THREE.MeshStandardMaterial({ color: 0x6d8ba0, roughness: .08, metalness: .75, emissive: 0x3a2a14 }), [[-10.1, 2.7, -.97, 7.2, 3.3, .06], [10.1, 2.7, -.97, 7.2, 3.3, .06]]));
+      hosp.add(boxes(glow(0xff2a3c, 1.5), [[0, 5.93, 6.02, 16.2, .16, .06]]), boxes(glow(0xfff0c8, 1.7), [-6, -2, 2, 6].flatMap(x => [[x, 5.52, .6, 1.8, .06, .3], [x, 5.52, 4, 1.8, .06, .3]])));
+      // צלב מואר על לוח עגול, ופסי אור אנכיים לאורך החזית
+      const disc = shade(new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.3, .5, 40).rotateX(Math.PI / 2), lam(0xffffff, { emissive: 0xa39a92 }))); disc.position.set(0, 25, -.8);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(3.35, .12, 8, 48), glow(0xff3346, 1.5)); rim.position.set(0, 25, -.55); const halo = new THREE.Mesh(new THREE.PlaneGeometry(15, 15), addMat(new THREE.Color(1, .25, .25), .42)); halo.position.set(0, 25, -.45);
+      hosp.add(disc, rim, halo, boxes(glow(0xe0142c, 1.4), [[0, 25, -.5, 1.35, 4.1, .3], [0, 25, -.5, 4.1, 1.35, .3]]), boxes(glow(0xffd9a0, 1.35), [[-13.6, 18, -.92, .16, 23, .1], [13.6, 18, -.92, .16, 23, .1]]));
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(19, 15).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glowTex, color: 0xffcf8a, transparent: true, opacity: .55, blending: THREE.AdditiveBlending, depthWrite: false })); pool.position.set(0, .07, 3.5); hosp.add(pool);
+      // רחבת אמבולנסים: משטח, ערוגות ודגלים
+      const apron = shade(new THREE.Mesh(new THREE.PlaneGeometry(17, 12).rotateX(-Math.PI / 2), lam(0xffffff, { map: asphaltTex })), false);
+      for (const sd of [-1, 1]) { const a = apron.clone(); a.position.set(sd * 14.8, .3, 5); hosp.add(a);
+        const bush = [0, 1, 2, 3].map(k => blob(k * 1.5, .7 + (k % 2) * .15, 0, .75)), bm = shade(new THREE.Mesh(mergeGeometries(bush), vcol({ color: 0x6da046 }))); bm.position.set(sd > 0 ? 8.3 : -12.8, .1, .5); hosp.add(bm);
+        const pole = shade(new THREE.Mesh(new THREE.CylinderGeometry(.06, .09, 11, 8), lam(0xe8e8ee))); pole.position.set(sd * 9.4, 5.5, 11); hosp.add(pole);
+        const fg = new THREE.PlaneGeometry(3, 2, 10, 1).translate(1.5, 0, 0), fl = new THREE.Mesh(fg, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, emissive: 0x3c3a40, map: canvasTex(192, 128, (c, w, h) => { c.fillStyle = '#fff'; c.fillRect(0, 0, w, h); c.fillStyle = c.strokeStyle = '#1550b8'; c.fillRect(0, 14, w, 18); c.fillRect(0, h - 32, w, 18); c.lineWidth = 4.5; for (const u of [1, -1]) { c.beginPath(); for (let k = 0; k < 3; k++) { const a = k * Math.PI * 2 / 3 - Math.PI / 2; c.lineTo(w / 2 + Math.cos(a) * 21, h / 2 + Math.sin(a) * 21 * u); } c.closePath(); c.stroke(); } }) }));
+        fl.position.set(sd * 9.4, 9.8, 11); if (sd < 0) fl.scale.x = -1; hosp.add(fl); flags.push(fl); }
     }
     // דלתות הזזה מזכוכית: כל כנף מעוגנת בקצה החיצוני שלה ומתכווצת אליו כשהאמבולנס מתקרב
-    const doorGlass = new THREE.MeshBasicMaterial({ color: 0x8fcbe0, transparent: true, opacity: .78, toneMapped: false });
+    const doorGlass = new THREE.MeshStandardMaterial({ color: 0xa9dcec, transparent: true, opacity: .34, roughness: .05, metalness: .3, emissive: 0x24424c });
     const hospDoors = [-1, 1].map(sd => {
-      const g = new THREE.Group(), pane = new THREE.Mesh(new THREE.PlaneGeometry(6, 5.4), doorGlass), bar = new THREE.Mesh(new THREE.BoxGeometry(.26, 5.4, .12), darkMat), rail = new THREE.Mesh(new THREE.BoxGeometry(6, .22, .12), darkMat);
-      pane.position.x = -sd * 3; bar.position.x = -sd * 5.87; rail.position.set(-sd * 3, .9, 0); g.add(pane, bar, rail); g.position.set(sd * 6, 2.7, -.86); hosp.add(g); return g;
+      const g = new THREE.Group(), pane = new THREE.Mesh(new THREE.PlaneGeometry(6, 5.4), doorGlass), bar = new THREE.Mesh(new THREE.BoxGeometry(.2, 5.4, .12), darkMat), rail = new THREE.Mesh(new THREE.BoxGeometry(6, .16, .12), darkMat), band = new THREE.Mesh(new THREE.BoxGeometry(6, .3, .04), glow(0xe0182d, 1));
+      pane.position.x = -sd * 3; bar.position.x = -sd * 5.9; rail.position.set(-sd * 3, 2.6, 0); band.position.set(-sd * 3, -.7, 0); g.add(pane, bar, rail, band); g.position.set(sd * 6, 2.7, -.86); hosp.add(g); return g;
     });
-    // הצוות שמחכה בכניסה: רופאים ורופאות בחלוק לבן, מנופפים לשלום
-    const hospDocs = [[-5.2, 3.4, true, 0], [5.2, 3.4, false, 1.7], [-5.9, 1.2, false, 3.1], [5.9, 1.2, true, 4.4]].map(([x, z, female, phase]) => {
-      const g = new THREE.Group(), coat = std(0xffffff, 0xffffff, .32), skin = std(female ? 0xf0c8a4 : 0xd9a57c, 0x803c18, .18), scrub = std(female ? 0x2aa6a0 : 0x2f6fb5, 0x0c4060, .25), hair = std(female ? 0x5a3018 : 0x1c140d, 0x000000, 0);
-      const add = (geo, m, px, py, pz, to = g) => { const me = new THREE.Mesh(geo, m); me.position.set(px, py, pz); to.add(me); return me; };
-      const leg = new THREE.BoxGeometry(.3, .95, .32), arm = new THREE.BoxGeometry(.2, .9, .22); arm.translate(0, -.45, 0);   // הזרוע מסתובבת סביב הכתף
-      add(leg, scrub, -.19, .48, 0); add(leg, scrub, .19, .48, 0);
-      add(new THREE.BoxGeometry(.84, 1.08, .46), coat, 0, 1.46, 0); add(new THREE.BoxGeometry(.28, .46, .05), scrub, 0, 1.74, .24);
-      add(new THREE.SphereGeometry(.3, 12, 10), skin, 0, 2.3, 0); add(new THREE.SphereGeometry(.325, 12, 8, 0, Math.PI * 2, 0, Math.PI * .52), hair, 0, 2.33, -.04);
-      if (female) add(new THREE.BoxGeometry(.52, .62, .18), hair, 0, 2.06, -.22);
-      const side = x < 0 ? 1 : -1;   // מנופפים ביד שפונה אל הכביש
-      add(arm, coat, -side * .52, 1.94, 0);
-      const wave = new THREE.Group(); wave.position.set(side * .52, 1.94, 0); add(arm, coat, 0, 0, 0, wave); add(new THREE.SphereGeometry(.13, 8, 6), skin, 0, -.98, 0, wave); g.add(wave);
-      g.position.set(x, 0, z); g.scale.setScalar(1.45); hosp.add(g); return { g, wave, side, phase };
+    // הצוות שמחכה בכניסה: רופאים ורופאות בחלוק לבן עם סטטוסקופ, מנופפים לשלום
+    const hospDocs = [[-6.5, 3.5, true, 0], [6.5, 3.5, false, 1.7], [-7.5, 1.7, false, 3.1], [7.5, 1.7, true, 4.4]].map(([x, z, female, phase]) => {
+      const SK = female ? 0xf0c8a4 : 0xd9a57c, SC = female ? 0x2aa6a0 : 0x2f6fb5, HR = female ? 0x5a3018 : 0x1c140d, side = x < 0 ? 1 : -1;   // מנופפים ביד שפונה אל הכביש
+      const B = [], cap = (r, l) => new THREE.CapsuleGeometry(r, l, 4, 10);
+      for (const sd of [-1, 1]) B.push(part(cap(.14, .62), SC, sd * .17, .52, 0), part(rbox(.24, .16, .42, .07), 0xf4f4f6, sd * .17, .08, .06), part(new THREE.SphereGeometry(.032, 8, 6), 0x1d1512, sd * .1, 2.27, .265));
+      B.push(part(new THREE.CylinderGeometry(.33, .44, 1.0, 14).scale(1, 1, .72), 0xffffff, 0, 1.28, 0), part(new THREE.SphereGeometry(.335, 14, 8).scale(1.12, .6, .74), 0xffffff, 0, 1.78, 0), part(rbox(.24, .42, .06, .02), SC, 0, 1.68, .235), part(rbox(.02, .8, .04, .008), 0xc9ccd6, 0, 1.12, .3));
+      B.push(part(new THREE.TorusGeometry(.17, .028, 6, 16, Math.PI).rotateZ(Math.PI).translate(0, 1.84, .25), 0x2b2f3a), part(new THREE.SphereGeometry(.05, 8, 6), STEEL, 0, 1.64, .29), part(rbox(.16, .12, .03, .01), 0xe0182d, -.2, 1.5, .27));
+      B.push(part(new THREE.CylinderGeometry(.1, .12, .2, 10), SK, 0, 1.98, 0), part(new THREE.SphereGeometry(.28, 16, 12), SK, 0, 2.27, 0), part(new THREE.SphereGeometry(.305, 16, 10, 0, Math.PI * 2, 0, Math.PI * .5).rotateX(-.28), HR, 0, 2.3, -.02), part(new THREE.TorusGeometry(.075, .014, 5, 10, Math.PI).rotateZ(Math.PI).translate(0, 2.19, .262), 0xa8433c));
+      if (female) B.push(part(new THREE.SphereGeometry(.15, 10, 8).scale(1, 1.7, .9), HR, 0, 2.12, -.25)); B.push(part(cap(.1, .62), 0xffffff, -side * .45, 1.42, 0), part(new THREE.SphereGeometry(.1, 8, 6), SK, -side * .45, .98, 0));
+      const mat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x3a342e }), g = new THREE.Group(), wave = new THREE.Group(); g.add(shade(new THREE.Mesh(mergeGeometries(B), mat)));
+      wave.position.set(side * .42, 1.78, 0); wave.add(new THREE.Mesh(mergeGeometries([part(cap(.1, .62), 0xffffff, 0, -.4, 0), part(new THREE.SphereGeometry(.115, 8, 6), SK, 0, -.88, 0)]), mat)); g.add(wave);
+      g.position.set(x, 0, z); g.scale.setScalar(1.35); hosp.add(g); return { g, wave, side, phase };
     });
     function hospAnim(z, t) {
       const open = Math.min(1, Math.max(0, (13 - z) / 5)), k = open * open * (3 - 2 * open);
       hospDoors.forEach(d => { d.scale.x = 1 - .92 * k; });
-      hospDocs.forEach(d => { d.wave.rotation.z = d.side * (2.55 + Math.sin(t * 9 + d.phase) * .38); d.g.position.y = Math.abs(Math.sin(t * 4.5 + d.phase)) * .07; });
+      for (const f of flags) { const p = f.geometry.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i); p.setZ(i, Math.sin(x * 2.4 - t * 5) * .16 * x); } p.needsUpdate = true; f.geometry.computeVertexNormals(); }
+      hospDocs.forEach(d => { d.wave.rotation.z = d.side * (2.55 + Math.sin(t * 9 + d.phase) * .38); d.g.position.y = Math.abs(Math.sin(t * 4.5 + d.phase)) * .07 + .29; });
     }
 
     // ── טעינת נכסים ──
-    const api = { loaded: false, sparks, lite };
+    const api = { loaded: false, sparks, celebrate, crash, lite };
     api.setTheme = i => { turn = null; fadeEl.style.opacity = 0; applyTheme(i); };
-    api.turn = (dir, i) => { turn = { k: 0, dir, i, done: false }; };
+    api.turn = (dir, i) => { turn = { k: -.38, dir, i, done: false }; };   // השהיה קצרה, כדי שיראו את הקונפטי לפני שהמסך נמס
     async function load() {
       try { await Promise.all([document.fonts.load("400 40px 'Secular One'", 'אב'), document.fonts.ready]); } catch (e) { /* נמשיך עם גופן המערכת */ }
-      const erSign = new THREE.Mesh(new THREE.PlaneGeometry(13, 3.2), new THREE.MeshBasicMaterial({ map: textTex(['מיון'], { w: 512, h: 128, color: '#ffffff', bg: '#d0142c', max: 100 }) })); erSign.position.set(0, 8, 5.1);
-      const nameSign = new THREE.Mesh(new THREE.PlaneGeometry(17, 3.4), new THREE.MeshBasicMaterial({ map: textTex(['בית חולים'], { w: 640, h: 128, color: '#17324d', bg: '#f4f1ea', max: 96 }) })); nameSign.position.set(0, 18.5, -.9);
+      const erSign = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), new THREE.MeshBasicMaterial({ transparent: true, toneMapped: false, map: textTex(['מיון'], { w: 1024, h: 256, color: '#ffffff', bg: '#dc1630', max: 200, weight: 400 }) })); erSign.position.set(0, 7.85, 5.72); hosp.add(boxes(darkMat, [[0, 7.85, 5.5, 12.1, 3.05, .36], [-4, 6.3, 5.3, .2, .6, .2], [4, 6.3, 5.3, .2, .6, .2]]));
+      const nameSign = new THREE.Mesh(new THREE.PlaneGeometry(17, 3.4), new THREE.MeshBasicMaterial({ transparent: true, map: textTex(['בית חולים'], { w: 1280, h: 256, color: '#17324d', bg: '#f8f4ea', max: 190, weight: 400 }) })); nameSign.position.set(0, 18.5, -.55); hosp.add(boxes(darkMat, [[0, 18.5, -.8, 16.9, 3.3, .44]]));
       hosp.add(erSign, nameSign);
       // השתקפויות על האמבולנס: מפת סביבה קטנה שנוצרת מהשמיים עצמם, בלי קובץ HDRI
       const pmrem = new THREE.PMREMGenerator(renderer), envScene = new THREE.Scene(); envScene.add(new THREE.Mesh(sky.geometry, skyMat));
-      scene.environment = pmrem.fromScene(envScene, 0, .1, 2000).texture; pmrem.dispose();
-      const gltf = await new GLTFLoader().loadAsync(ASSETS + 'ambulance.glb');
-      const m = gltf.scene; m.rotation.y = Math.PI; m.scale.setScalar(1.4);     // החזית במודל פונה ל־+Z; אנחנו נוסעים ל־-Z
-      m.traverse(o => { if (o.isMesh) { o.material.roughness = .45; o.material.metalness = .05; o.material.envMapIntensity = .9; o.material.side = THREE.FrontSide; } if (o.name.startsWith('wheel')) wheels.push(o); });
-      redOnlyLightbar(m);
-      carBody.add(m); api.loaded = true;
-    }
-    // במודל המקורי פס האורות חציו כחול. מעבירים כל קודקוד שצבעו כחול בוהק לצבע האדום של אותה טקסטורה.
-    function redOnlyLightbar(model) {
-      let img = null; model.traverse(o => { if (o.isMesh && o.material.map) img = o.material.map.image; }); if (!img) return;
-      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const cx = c.getContext('2d'); cx.drawImage(img, 0, 0);
-      const px = cx.getImageData(0, 0, c.width, c.height).data, at = (u, v) => { const x = Math.min(c.width - 1, Math.floor((u - Math.floor(u)) * c.width)), y = Math.min(c.height - 1, Math.floor((v - Math.floor(v)) * c.height)), i = (y * c.width + x) * 4; return [px[i], px[i + 1], px[i + 2]]; };
-      const isBlue = ([r, g, b]) => b > 150 && b > r * 1.6 && b > g * 1.15, isRed = ([r, g, b]) => r > 170 && r > g * 2.2 && r > b * 2.2;
-      const meshes = []; model.traverse(o => { if (o.isMesh && o.geometry.attributes.uv) meshes.push(o); });
-      let red = null; for (const o of meshes) { const uv = o.geometry.attributes.uv; for (let i = 0; i < uv.count && !red; i++) if (isRed(at(uv.getX(i), uv.getY(i)))) red = [uv.getX(i), uv.getY(i)]; }
-      if (!red) return;
-      for (const o of meshes) { const uv = o.geometry.attributes.uv; for (let i = 0; i < uv.count; i++) if (isBlue(at(uv.getX(i), uv.getY(i)))) uv.setXY(i, red[0], red[1]); uv.needsUpdate = true; }
+      envScene.add(new THREE.Mesh(new THREE.PlaneGeometry(1800, 1800).rotateX(-Math.PI / 2).translate(0, -40, 0), new THREE.MeshBasicMaterial({ color: 0x8a6a50 })));
+      scene.environment = pmrem.fromScene(envScene, 0, .1, 2000).texture; scene.environmentIntensity = .8; pmrem.dispose();
+      const amb = buildAmbulance(); carBody.add(amb.g); wheels.push(...amb.spin);
+      for (const sd of [-1, 1]) { const p = amb.g.clone(); p.position.set(sd * 11.6, .03, 6.2); p.rotation.y = sd * .5; p.traverse(o => { if (o.isMesh && o !== p.children[0]) o.castShadow = false; }); hosp.add(p); }   // אמבולנסים חונים ליד המיון
+      // הידור מוקדם של כל ה־shaders, כדי שהצומת הראשון ובית החולים לא יגרמו לקפיצה
+      const warm = [...Object.values(PROTO), coneProto, buildGate({ opts: [null, { label: ' ', color: '#fff' }, null] })]; warm.forEach(o => scene.add(o)); renderer.compile(scene, camera); warm.forEach(o => scene.remove(o)); warm.at(-1).userData.tex.forEach(t => t.dispose());
+      api.loaded = true;
     }
     api.ready = load();
 
@@ -1853,9 +2096,10 @@ export function createProtocolRunner(root) {
     }
     function dropEnt(o) { scene.remove(o); if (o.userData.tex) { o.traverse(c => { if (c.isMesh && c.material.map && o.userData.tex.includes(c.material.map)) c.material.dispose(); }); o.userData.tex.forEach(t => t.dispose()); } }
 
+    let tall = 1;   // במסך גבוה מגדילים את הזווית האנכית, כדי ששלושת הנתיבים יישארו באותו רוחב
     function resize(w, h) {
       renderer.setPixelRatio(pr); renderer.setSize(w, h, false); if (composer) { composer.setPixelRatio(pr); composer.setSize(w, h); }
-      camera.aspect = w / h; camera.updateProjectionMatrix();
+      camera.aspect = w / h; tall = Math.max(1, h / w * W / H); camera.updateProjectionMatrix(); pfMat.uniforms.uH.value = h * pr * .7;
     }
     let sizeW = 4, sizeH = 4, slowFrames = 0, probeFrames = 0;
     const probe = new Uint8Array(4);
@@ -1866,33 +2110,40 @@ export function createProtocolRunner(root) {
     }
     api.resize = (w, h) => { sizeW = w; sizeH = h; resize(w, h); };
 
-    let camX = 0, fov = 70, blur = 0, vig = 0, dashK = 0, susY = 0, susV = 0, lastLean = 0, pitch = 0, vSm = 0;
-    const zones = [];
+    let camX = 0, roll = 0, fov = 70, blur = 0, vig = 0, dashK = 0, susY = 0, susV = 0, lastLean = 0, pitch = 0, vSm = 0;
+    const sunV = new THREE.Vector3(), zones = [], crossings = [], nearHosp = z => hosp.visible && z < hosp.position.z + 14, onCross = z => nearHosp(z) || crossings.some(c => z > c - 19 && z < c - 2.4), HIDE = [0, -80, 0, .001, .001, .001];
     api.render = (S, dt, rawDt) => {
-      // איכות אדפטיבית: אם הקצב צונח, מורידים רזולוציה
-      if (rawDt < .1) { slowFrames = rawDt > 1 / 45 ? slowFrames + 1 : Math.max(0, slowFrames - 2); if (slowFrames > 70 && pr > 1) { pr = Math.max(1, pr - .25); slowFrames = 0; resize(sizeW, sizeH); } }
+      // איכות אדפטיבית: אם הקצב צונח, מוותרים בהדרגה — רזולוציה, אחר כך פוסט־פרוססינג, ולבסוף צללים. קצב נמוך מאוד מגיב מהר יותר.
+      if (rawDt < .2) {
+        slowFrames = rawDt > 1 / 28 ? slowFrames + 3 : rawDt > 1 / 45 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
+        if (slowFrames > 70) { slowFrames = 0;
+          if (pr > 1.25) { pr = Math.max(1.25, pr - .25); resize(sizeW, sizeH); }
+          else if (composer) { composer.dispose(); composer = null; }
+          else if (pr > 1) { pr = 1; resize(sizeW, sizeH); }
+          else if (sun.castShadow) sun.castShadow = false; }
+      }
 
       const v = S.v * ZS, D = S.dist * ZS, t = S.T; vSm = damp(vSm, v, 6, dt);
       const carX = S.px / LW * LANE, kSpeed = v / 24;
-      roadMap.offset.y = D / 16 % 1; seaTex.offset.y = D / 40 % 1; curD = D;
+      roadMap.offset.y = roadRough.offset.y = D / 16 % 1; seaTex.offset.y = D / 40 % 1; paveTex.offset.y = D / 2.2 % 1; dirtTex.offset.y = D / 10 % 1; curbs.position.z = D % 2; curD = D; U.uTime.value = t; U.uD.value = D % 1100;
 
       // ── ישויות (לפני הסביבה, כי בית החולים מפנה לעצמו מקום בין הבניינים) ──
-      const seen = new Set(); let hospOn = false, gateActive = null; zones.length = 0;
+      const seen = new Set(); let hospOn = false, gateActive = null; zones.length = crossings.length = 0;
       for (const e of S.ents) {
         if (e.type === 'hosp') { hospOn = true; hosp.position.set(0, 0, -e.z * ZS); hospAnim(e.z, S.T); zones.push([0, -e.z * ZS - 40, -e.z * ZS + 12]); continue; }
         let o = live.get(e); if (!o) { o = makeEnt(e); if (!o) continue; live.set(e, o); scene.add(o); }
         seen.add(e);
         if (e.type === 'gate') {
-          o.position.set(0, 0, -e.z * ZS); zones.push([0, -e.z * ZS - 20, -e.z * ZS + 3]);   // הכביש החוצה פותח רווח בין הבניינים
+          o.position.set(0, 0, -e.z * ZS); zones.push([0, -e.z * ZS - 20, -e.z * ZS + 3]); crossings.push(-e.z * ZS);   // הכביש החוצה פותח רווח בין הבניינים
           if (e.open >= 0 && !o.userData.opened) { o.userData.opened = true; o.userData.lanes[e.open].forEach(p => p.visible = false); ring((e.open - 1) * LANE, o.position.z, e.opts[e.open].color); }
           if (e.shown && !e.resolved) gateActive = e;
         } else if (e.type === 'orb') {
-          o.position.set((e.lane - 1) * LANE, 1.25 + Math.sin(t * 3.4 + e.z * 2) * .16, -e.z * ZS); o.userData.spin.rotation.y = t * 2.6 + e.lane;
+          o.position.set((e.lane - 1) * LANE, 1.25 + Math.sin(t * 3.4 + e.z * 2) * .16, -e.z * ZS); o.userData.spin.rotation.y = t * 2.6 + e.lane; o.children[2].position.y = .07 - o.position.y; o.children[2].scale.setScalar(.85 + Math.sin(t * 5 + e.z) * .12);
         } else o.position.set((e.lane - 1) * LANE, 0, -e.z * ZS);
       }
       for (const [e, o] of live) if (!seen.has(e)) { dropEnt(o); live.delete(e); }
       hosp.visible = hospOn;
-      tints.forEach((m, l) => { const o = gateActive && gateActive.opts[l]; m.visible = !!o; if (o) { m.material.color.set(o.color); m.scale.set(LANE - .2, 1, Math.max(.1, gateActive.z * ZS + 2)); } });
+      tints.forEach((m, l) => { const o = gateActive && gateActive.opts[l]; m.visible = !!o; if (o) { const u = m.material.uniforms, len = Math.max(.1, gateActive.z * ZS + 3); u.uCol.value.set(o.color); u.uLen.value = len; u.uSel.value = damp(u.uSel.value, Math.abs(carX - (l - 1) * LANE) < LANE * .5 ? 1 : 0, 10, dt); m.scale.set(LANE - .2, 1, len); } });
       for (const r of rings) if (r.visible) { r.userData.t += dt * 1.9; const k = r.userData.t; r.scale.setScalar(1 + k * 4.5); r.material.opacity = Math.max(0, 1 - k) * .8; if (k >= 1) r.visible = false; }
 
       // ── אתרי העיר: הראשון מופיע קרוב אחרי הפנייה (האובך מסתיר את ההחלפה), ואחר כך הם חוזרים במחזור מרחוק ──
@@ -1906,17 +2157,36 @@ export function createProtocolRunner(root) {
       [-1, 1].forEach((sd, si) => {
         for (let i = 0; i < BLD_N; i++) {
           const g = bBase + i, k = si * BLD_N + i, h1 = hash(g * 2 + si + 11.3), h2 = hash(g * 2 + si + 47.9), h3 = hash(g * 2 + si + 83.1);
-          const w = 11 + h1 * 7, len = 13 + h2 * 3.5, ht = (TH.floors[0] + Math.floor(h3 * TH.floors[1])) * 3.2 + 1, z = 34 - i * BLD_S + bOff, x = sd * (10.5 + w / 2);
-          if (TH.sea === sd || hash(g * 2 + si + 5.5) > TH.density || blocked(sd, z - len / 2, z + len / 2)) { put(blds, k, 0, -80, 0, .01, .01, .01); put(tanks, k, 0, -80, 0); put(panels, k, 0, -80, 0); continue; }
-          put(blds, k, x, ht / 2, z, w, ht, len); bldSeed.array[k] = h1 * 100;
+          const c4 = k * 2, w = 11 + h1 * 7, len = 13 + h2 * 3.5, ht = (TH.floors[0] + Math.floor(h3 * TH.floors[1])) * 3.2 + 1, z = 34 - i * BLD_S + bOff, x = sd * (10.5 + w / 2);
+          if (TH.sea === sd || hash(g * 2 + si + 5.5) > TH.density || blocked(sd, z - len / 2, z + len / 2)) { for (const m of [blds, tanks, panels, cornice]) put(m, k, ...HIDE); for (const m of [balconies, awnings]) { put(m, c4, ...HIDE); put(m, c4 + 1, ...HIDE); } continue; }
+          put(blds, k, x, ht / 2, z, w, ht, len); bldSeed.array[k] = h1 * 100; put(cornice, k, x, ht + .12, z, w + .7, 1, len + .7);
+          const face = sd * 10.5, cw = CELL[TH.style], cols = Math.floor(len / cw - .2), floors = Math.floor(ht / 3.2);
+          for (let b = 0; b < BALC; b++) { const fl = 1 + Math.floor(hash(g * 5 + b * 3 + si) * (floors - 1)), co = Math.floor(hash(g * 7 + b * 11 + si) * cols);
+            if (floors < 2 || TH.style === 3 && b) put(balconies, c4 + b, ...HIDE); else put(balconies, c4 + b, face - sd * .6, fl * 3.2 + .28, z + (co + .5 - cols / 2) * cw, -sd, 1, Math.min(cw * .86, 3.4)); }
+          for (let b = 0; b < 2; b++) { if (TH.style > 2) { put(awnings, c4 + b, ...HIDE); continue; } put(awnings, c4 + b, face, 3.2, z + (b ? 3.6 : -3.6), -sd, 1, 4.5); awnings.setColorAt(c4 + b, tmpC.set(AWN[Math.floor(hash(g * 3 + b + si * 17) * AWN.length)])); }
           if (TH.tanks) { const rx = x - sd * w * .22, rz = z + (h2 - .5) * len * .5; put(tanks, k, rx, ht + 1.25, rz); put(panels, k, rx, ht + .5, rz + 1.1); } else { put(tanks, k, 0, -80, 0); put(panels, k, 0, -80, 0); }
         }
-        const tOff = (D + TREE_S / 2) % TREE_S;
-        for (let i = 0; i < TREE_N; i++) { const z = 30 - i * TREE_S + tOff, s = .8 + hash(Math.floor((D + TREE_S / 2) / TREE_S) + i + si * 31.7) * .45; const q = si * TREE_N + i; put(trees, q, sd * 9.95, 3.5 * s + .2, z, 1, s, 1); put(palmTrunk, q, sd * 9.6, 3.2 * s, z, 1, s, 1); put(palmCrown, q, sd * 9.6, 6.4 * s + .45, z, s, s, s); }
-        const pOff = (D + si * LAMP_S / 2) % LAMP_S;
-        for (let i = 0; i < LAMP_N; i++) { const z = 28 - i * LAMP_S + pOff, k = si * LAMP_N + i; put(lampPole, k, sd * 6.75, 3.7, z); put(lampArm, k, sd * 5.9, 7.3, z, 1.9, .12, .3); }
+        const tN = Math.floor((D + TREE_S / 2) / TREE_S), tOff = (D + TREE_S / 2) % TREE_S;
+        for (let i = 0; i < TREE_N; i++) { const z = 30 - i * TREE_S + tOff, r = hash(tN + i + si * 31.7), s = .8 + r * .45, q = si * TREE_N + i; if (onCross(z)) { for (const m of [trees, palmTrunk, palmCrown]) put(m, q, ...HIDE); continue; }
+          put(trees, q, sd * 9.6, 3.5 * s + .2, z, .95 + r * .3, s, .95 + r * .3, r * 6.3); const ry = r * 6.3; put(palmTrunk, q, sd * 9.3, 3.2 * s + .2, z, 1, s, 1, ry); put(palmCrown, q, sd * 9.3, 6.3 * s + .2, z, s, s, s, ry); }
+        const lD = D + si * LAMP_S / 2, pOff = lD % LAMP_S;
+        for (let i = 0; i < LAMP_N; i++) { const z = 28 - i * LAMP_S + pOff, k = si * LAMP_N + i; if (onCross(z)) { for (const m of [lampPole, lampArm, lampBulb]) put(m, k, ...HIDE); continue; } put(lampPole, k, sd * 6.75, 3.9, z); put(lampArm, k, sd * 5.9, 7.5, z, 1.9, .1, .22); put(lampBulb, k, sd * 5.3, 7.42, z, .62, .09, .26); }
+        // שיחים ליד הקירות
+        const bN = Math.floor(D / BUSH_S), buOff = D % BUSH_S;
+        for (let i = 0; i < BUSH_N; i++) { const z = 14 - i * BUSH_S + buOff, id = bN + i + si * 57.3, r = hash(id), q = si * BUSH_N + i; if (r < .3 || onCross(z) || (hospOn && z < hosp.position.z + 9)) { put(bushes, q, ...HIDE); put(planters, q, ...HIDE); continue; }
+          const s = .8 + hash(id + 3) * .5; put(planters, q, sd * 9.85, .42, z, .8, .42, 2.1 * s); put(bushes, q, sd * 9.85, .55, z, 1, 1, s, 0); bushes.setColorAt(q, tmpC.set(r > .72 ? 0xe0458c : r > .6 ? 0xf0903a : 0x6da046)); }
+        // הולכי רגל: בצד אחד לקראתנו, בצד השני עם כיוון הנסיעה
+        const pD = D + 4000 + t * (si ? -1.15 : 1.15), pN = Math.floor(pD / PED_S), peOff = pD % PED_S;
+        for (let i = 0; i < PED_N; i++) { const id = pN + i + si * 41.9, r = hash(id), z = 12 - i * PED_S + peOff + r * 9, q = si * PED_N + i, ph = t * 7.5 + r * 20, x = sd * (7.5 + hash(id + 5) * 1.3), sc = .98 + hash(id + 9) * .16, dir = si ? Math.PI : 0;
+          if (r < .22 || onCross(z) || (hospOn && z < hosp.position.z + 9)) { put(pedBody, q, ...HIDE); put(pedHead, q, ...HIDE); put(pedLeg, q * 2, ...HIDE); put(pedLeg, q * 2 + 1, ...HIDE); continue; }
+          const y = .22 + Math.abs(Math.cos(ph)) * .05; put(pedBody, q, x, y, z, sc, sc, sc, dir); put(pedHead, q, x, y, z, sc, sc, sc, dir); pedBody.setColorAt(q, tmpC.set(PEDC[Math.floor(hash(id + 13) * PEDC.length)]));
+          for (const l of [0, 1]) put(pedLeg, q * 2 + l, x + (l ? .12 : -.12), y + .84 * sc, z, sc, sc, sc, 0, Math.sin(ph) * (l ? .5 : -.5)); }
       });
-      for (const m of [blds, tanks, panels, trees, palmTrunk, palmCrown, lampPole, lampArm]) m.instanceMatrix.needsUpdate = true;
+      for (const m of [blds, tanks, panels, trees, palmTrunk, palmCrown, lampPole, lampArm, lampBulb, cornice, balconies, awnings, bushes, planters, pedBody, pedHead, pedLeg]) m.instanceMatrix.needsUpdate = true;
+      for (const m of [awnings, bushes, pedBody]) m.instanceColor.needsUpdate = true;
+      shafts.position.z = D % 21; shafts.material.opacity = .15 + Math.sin(t * .7) * .03;
+      for (let i = 0; i < DUST; i++) { const j = i * 3; dustPos[j] += Math.sin(t * .8 + i) * dt * .35; dustPos[j + 1] += Math.cos(t * .6 + i * 1.7) * dt * .2; dustPos[j + 2] += v * dt * .8; if (dustPos[j + 2] > 9) dustPos[j + 2] -= 46; } dustGeo.attributes.position.needsUpdate = true;
+      for (let i = 0; i < BIRD_N; i++) { const row = Math.ceil(i / 2), sd = i % 2 ? 1 : -1, cx = ((t * 5 + 40) % 190) - 95; put(birds, i, cx - row * 3.2, 47 + Math.sin(t * .5) * 3 + row * .5 * sd, -120 + row * sd * 3.4, 1.25, Math.sin(t * 9 + i * 1.3) * 1.1, 1.25, -Math.PI / 2 + .3); } birds.instanceMatrix.needsUpdate = true;
       bldSeed.needsUpdate = true;
 
       // ── האמבולנס: הטיה, סבסוב, מתלים, גלגלים, צ'קלקה ──
@@ -1928,16 +2198,25 @@ export function createProtocolRunner(root) {
       // פנייה בצומת: האמבולנס מסתובב, המסך נמס לאובך, ומאחוריו מתחלפת העיר
       let tw = 0;
       if (turn) {
-        turn.k += dt / 1.2; const k = Math.min(1, turn.k);
+        turn.k += dt / 1.2; const k = clamp(turn.k, 0, 1);
         if (k >= .5 && !turn.done) { turn.done = true; applyTheme(turn.i); }
-        tw = Math.sin(Math.PI * k) * turn.dir; fadeEl.style.opacity = Math.min(1, 2.2 * (1 - Math.abs(2 * k - 1))).toFixed(2);
+        tw = Math.sin(Math.PI * k) * turn.dir; fadeEl.style.opacity = Math.min(1, 1.7 * (1 - Math.abs(2 * k - 1))).toFixed(2);
         if (k >= 1) { turn = null; fadeEl.style.opacity = 0; }
       }
       carBody.position.y = susY; carBody.rotation.set(-pitch, -S.lean * .2 - tw * .7, S.lean * .13 + tw * .12);
       for (const w of wheels) w.rotation.x += v * dt / .42;
       const bt = t * 4.6 % 1, on = [bt < .5 ? (bt % .25 < .15 ? 1 : .1) : 0, bt >= .5 ? (bt % .25 < .15 ? 1 : .1) : 0];
-      for (let i = 0; i < 2; i++) { beaconMat[i].color.setRGB(.3 + (lite ? .7 : 2.2) * on[i], .03, .05); beaconHalo[i].material.opacity = .85 * on[i]; }
-      beaconL.intensity = 16 * Math.max(on[0], on[1]);
+      for (let i = 0; i < 2; i++) { beaconMat[i].color.setRGB(.3 + (lite ? .7 : 2.2) * on[i], .03, .05); beaconHalo[i].material.opacity = .7 * on[i]; }
+      beaconL.intensity = 11 * Math.max(on[0], on[1]); beaconL.position.x = on[0] > on[1] ? -.5 : .5;
+      roadRed.material.opacity = .17 * Math.max(on[0], on[1]); roadRed.position.x = (on[0] > on[1] ? -1 : 1) * 1.1;
+      const brake = clamp((vSm - v) * .25, 0, 1); tailHalo.forEach(h => { h.material.opacity = .28 + brake * .6; });
+      // עשן צמיגים במעבר נתיב ובזינוק
+      const skid = Math.min(1, Math.abs(S.lean) * 1.6) + (S.dash ? .7 : 0); pfAcc += skid > .25 && v > 1 ? dt * 34 * skid : 0;
+      while (pfAcc > 1) { pfAcc--; puff(carX + (Math.random() < .5 ? -.85 : .85), .25, 1.7, .9 + Math.random() * .7, .34, .55 + Math.random() * .35); }
+      for (let i = 0; i < PF; i++) { const p = pf[i], j = i * 3; if (p.life > 0) { p.life -= dt; const k = 1 - p.life / p.max; pfPos[j] += p.vx * dt; pfPos[j + 1] += p.vy * dt; pfPos[j + 2] += v * .55 * dt; pfDat[i * 2] = p.size * (1 + k * 1.9); pfDat[i * 2 + 1] = p.a * (1 - k); } if (p.life <= 0) { pfPos[j + 1] = -999; pfDat[i * 2 + 1] = 0; } }
+      pfGeo.attributes.position.needsUpdate = pfGeo.attributes.aDat.needsUpdate = true;
+      if (pulseT < 1) { pulseT = Math.min(1, pulseT + dt * 1.5); const e = 1 - Math.pow(1 - pulseT, 3); pulse.visible = pulseT < 1; pulse.position.z = -1; pulse.scale.setScalar(2 + e * 22); pulseMat.opacity = (1 - pulseT) * .85; }
+      if (confetti.visible) { let any = false; cf.forEach((p, i) => { if (p.life > 0) { any = true; p.life -= dt; p.vy -= 13 * dt; p.vx *= 1 - dt * .8; p.vy = Math.max(p.vy, -3.4); p.x += (p.vx + Math.sin(t * 5 + i) * .8) * dt; p.y += p.vy * dt; p.z += (p.vz + v * .7) * dt; p.vz *= 1 - dt * 1.2; p.rx += p.sp * dt; p.ry += p.sp * .6 * dt; const k = Math.min(1, p.life * 3); put(confetti, i, p.x, Math.max(.1, p.y), p.z, k, k, k, p.ry, p.rx); } else put(confetti, i, ...HIDE); }); confetti.instanceMatrix.needsUpdate = true; confetti.visible = any; }
 
       // ── קווי מהירות וניצוצות ──
       dashK = damp(dashK, S.dash ? 1 : 0, 7, dt); speedLines.visible = dashK > .02;
@@ -1959,10 +2238,10 @@ export function createProtocolRunner(root) {
 
       // ── מצלמת מרדף ──
       camX = damp(camX, carX * .62, 5.5, dt);
-      fov = damp(fov, 70 + (S.dash ? 17 : 0) + (kSpeed - 1) * 3, 4, dt); camera.fov = fov; camera.updateProjectionMatrix();
+      fov = damp(fov, 70 + (S.dash ? 17 : 0) + (kSpeed - 1) * 3, 4, dt); camera.fov = 2 * Math.atan(Math.tan(fov * Math.PI / 360) * tall) * 180 / Math.PI; camera.updateProjectionMatrix();
       const sh = S.shake * .014 + Math.max(0, kSpeed - 1) * .02, back = 10.2 - (S.dash ? 1.2 : 0);
       camera.position.set(camX + (Math.random() - .5) * sh, 4.5 + susY * .4 + (Math.random() - .5) * sh, damp(camera.position.z, back, 4, dt));
-      camera.lookAt(camX * .9 + carX * .22 + tw * 9, 1.7, -17);
+      camera.lookAt(camX * .9 + carX * .22 + tw * 9, 1.7, -17); if (!calm) camera.rotateZ(roll = damp(roll, -S.lean * .05 - tw * .06, 7, dt));
       sky.position.copy(camera.position);
       skyline.position.set(camera.position.x, camera.position.y + 100, camera.position.z - 950);
       sunGlow.position.copy(SUN).multiplyScalar(900).add(camera.position);
@@ -1971,7 +2250,8 @@ export function createProtocolRunner(root) {
       vig = damp(vig, gateActive ? .75 : .18, 4, dt); vigEl.style.opacity = vig.toFixed(2);
       if (S.flash) { flashEl.style.background = `radial-gradient(ellipse at 50% 46%, transparent 25%, rgba(${S.flash.c.map(x => Math.round(x * 255))},.95) 100%)`; flashEl.style.opacity = Math.min(1, S.flash.a).toFixed(2); } else flashEl.style.opacity = 0;
       if (composer) {
-        blur = damp(blur, S.dash ? .11 : 0, 5, dt); fxPass.uniforms.uBlur.value = blur; fxPass.enabled = blur > .004; composer.render(dt);
+        blur = damp(blur, S.dash ? .11 : 0, 5, dt); fxPass.uniforms.uBlur.value = blur;
+        sunV.copy(SUN).multiplyScalar(900).add(camera.position).project(camera); fxPass.uniforms.uSunPos.value.set(sunV.x * .5 + .5, sunV.y * .5 + .5, .55 * clamp(1.9 - Math.max(Math.abs(sunV.x), Math.abs(sunV.y)), 0, 1)); composer.render(dt);
         // רשת ביטחון: יש כרטיסי מסך שבהם ה־render target של הפוסט־פרוססינג יוצא שחור. אם השמיים שחורים — עוברים לרינדור ישיר.
         if (++probeFrames > 2 && probeFrames < 8 && skyIsBlack()) { console.warn('protocol-runner: post-processing output is black, falling back to direct rendering'); composer.dispose(); composer = null; renderer.render(scene, camera); }
       } else renderer.render(scene, camera);
@@ -1983,7 +2263,7 @@ export function createProtocolRunner(root) {
   // ═════════ הפעלה ═════════
   gfx = createGfx(cv);
   function fit() {
-    const h = Math.min(root.clientHeight, root.clientWidth * H / W), w = h * W / H; if (w < 2) return;
+    const w = Math.min(root.clientWidth, root.clientHeight * W / H), h = Math.min(root.clientHeight, w * 2.3); if (w < 2) return;   // בטלפון גבוה הבמה ממלאת את כל המסך
     stage.style.width = w + 'px'; stage.style.height = h + 'px'; stage.style.fontSize = (w / W * 16) + 'px';
     gfx.resize(Math.round(w), Math.round(h));
   }

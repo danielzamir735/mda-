@@ -14,7 +14,7 @@
 }
 .pr-root .pr-stage { position: relative; overflow: hidden; background: var(--dark); box-shadow: 0 0 80px rgba(239, 35, 60, .18), 0 0 0 1px rgba(255, 255, 255, .06); }
 .pr-root canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.pr-root .pr-hud { position: absolute; top: 0; inset-inline: 0; height: 2.9em; padding: .55em .8em 0; display: flex; align-items: center; justify-content: space-between; pointer-events: none; text-shadow: 0 .1em .4em rgba(0, 0, 0, .8); }
+.pr-root .pr-hud { position: absolute; top: env(safe-area-inset-top, 0px); inset-inline: 0; height: 2.9em; padding: .55em .8em 0; display: flex; align-items: center; justify-content: space-between; pointer-events: none; text-shadow: 0 .1em .4em rgba(0, 0, 0, .8); }
 .pr-root .pr-hearts { font-size: 1.25em; letter-spacing: .08em; color: var(--red); text-shadow: 0 0 .6em rgba(239, 35, 60, .7); }
 .pr-root .pr-hearts .lost { color: #3f3f46; text-shadow: none; }
 .pr-root .pr-dots { display: flex; gap: .38em; direction: rtl; }
@@ -33,7 +33,7 @@
    תיבת הערות ירוקה לממצא, צומת החלטה כתום לשאלה, ומחומשים שמצביעים על הנתיבים לתשובות.
    מילוי אחיד, קו שחור וצל קשיח — כמו בתרשים המקורי, וקריא גם באור יום. */
 .pr-root { --ink: #000; --doc-green: #92D050; --doc-orange: #FFC000; --doc-cyan: #5CE6F2; --ease-out: cubic-bezier(.23, 1, .32, 1); --display: 'Secular One', ui-sans-serif, system-ui, sans-serif; }
-.pr-root .pr-card { position: absolute; top: 3.2em; inset-inline: .9em; pointer-events: none; visibility: hidden; }
+.pr-root .pr-card { position: absolute; top: calc(3.2em + env(safe-area-inset-top, 0px)); inset-inline: .9em; pointer-events: none; visibility: hidden; }
 .pr-root .pr-card.show { visibility: visible; }
 .pr-root .pr-card > * { opacity: 0; transform: translateY(-.5em) scale(.97); transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
 .pr-root .pr-card.show > * { opacity: 1; transform: none; transition-duration: 200ms; }
@@ -217,7 +217,7 @@
   .pr-root .pr-splash.out .sp-iris { display: none; } .pr-root .pr-splash.out .sp-in { animation: none; }
 }
 /* ── מסכי הפתיחה על כל המסך: רקע כהה אחיד וטקסט גדול וממורכז ── */
-.pr-root .pr-title { align-content: stretch; padding: 1.2em; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; background: linear-gradient(180deg, rgba(4, 4, 9, .84) 0%, rgba(4, 4, 9, .68) 45%, rgba(4, 4, 9, .92) 100%); }
+.pr-root .pr-title { align-content: stretch; padding: 1.2em; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; background: linear-gradient(180deg, rgba(20, 6, 22, .5) 0%, rgba(14, 5, 20, .5) 45%, rgba(4, 4, 9, .93) 88%); }
 .pr-root .pr-title > div { display: flex; flex-direction: column; justify-content: center; min-height: 100%; }
 .pr-root .pr-title .head { margin: auto 0; padding: .6em 0 1em; text-align: center; }
 .pr-root .pr-title .hello { font-size: 1.25em; }
@@ -230,7 +230,7 @@
 .pr-root .pr-title .levels button { padding: .8em .85em; }
 .pr-root .pr-title .tips { font-size: .82em; color: #c4c4cc; }
 /* ── כפתורי המשחק: אריח לבן עם קו שחור וצל קשיח, כמו הכרטיסים ── */
-.pr-root .gbtn { position: absolute; bottom: .7em; z-index: 3; display: grid; place-items: center; width: 46px; height: 46px; min-height: 0; padding: 0; font-size: 1em; color: #000; background: #fff; border: 3px solid #000; border-radius: 12px; box-shadow: 4px 4px 0 #000; cursor: pointer; transition: transform 90ms var(--ease-out), box-shadow 90ms var(--ease-out); }
+.pr-root .gbtn { position: absolute; bottom: calc(.7em + env(safe-area-inset-bottom, 0px)); z-index: 3; display: grid; place-items: center; width: 46px; height: 46px; min-height: 0; padding: 0; font-size: 1em; color: #000; background: #fff; border: 3px solid #000; border-radius: 12px; box-shadow: 4px 4px 0 #000; cursor: pointer; transition: transform 90ms var(--ease-out), box-shadow 90ms var(--ease-out); }
 .pr-root .gbtn:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 #000; }
 .pr-root .gbtn svg { width: 26px; height: 26px; fill: currentColor; }
 .pr-root .gbtn .ln { fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
@@ -263,7 +263,7 @@
 .pr-root .err { color: #fca5a5; min-height: 1.2em; margin: .6em 0 0; }
 .pr-root .count { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; font-family: var(--display); font-size: 9em; color: #FFE14A; text-shadow: 0 .06em 0 #0a0a0a, 0 0 .3em rgba(0, 0, 0, .6); background: rgba(4, 4, 9, .55); pointer-events: none; }
 .pr-root .count[hidden] { display: none !important; }
-.pr-root .rivals { position: absolute; left: .6em; bottom: 4.6em; z-index: 3; display: grid; gap: .3em; pointer-events: none; }
+.pr-root .rivals { position: absolute; left: .6em; bottom: calc(4.6em + env(safe-area-inset-bottom, 0px)); z-index: 3; display: grid; gap: .3em; pointer-events: none; }
 .pr-root .rivals div { display: flex; align-items: center; gap: .45em; padding: .25em .55em; font-size: .78em; font-weight: 800; color: #0a0a0a; background: #fff; border: 2px solid #0a0a0a; box-shadow: 3px 3px 0 #0a0a0a; }
 .pr-root .rivals div.fin { background: #92D050; } .pr-root .rivals div.out { background: #d4d4d8; opacity: .8; }
 .pr-root .rivals span { max-width: 6.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
